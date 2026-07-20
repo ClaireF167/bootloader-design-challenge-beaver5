@@ -21,7 +21,6 @@ BOOTLOADER_DIR = os.path.join(REPO_ROOT, "bootloader")
 
 def make_bootloader() -> bool:
     # Build the bootloader from source.
-
     os.chdir(BOOTLOADER_DIR)
 
     subprocess.call("make clean", shell=True)
