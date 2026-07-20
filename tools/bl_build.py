@@ -1,8 +1,8 @@
-#!/usr/bin/env python
+# random stuff mememememmeme
+# !/usr/bin/env python
 
 # Copyright 2024 The MITRE Corporation. ALL RIGHTS RESERVED
 # Approved for public release. Distribution unlimited 23-02181-25.
-# This is claras branchhhh
 """
 Bootloader Build Tool
 
