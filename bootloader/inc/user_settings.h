@@ -269,7 +269,10 @@ extern "C" {
 
     /* GCM Method: GCM_SMALL, GCM_WORD32 or GCM_TABLE */
     #define GCM_SMALL
-
+        
+    #undef  WOLFSSL_AESGCM_STREAM
+    #define WOLFSSL_AESGCM_STREAM
+    
     #undef  WOLFSSL_AES_DIRECT
     //#define WOLFSSL_AES_DIRECT
 
