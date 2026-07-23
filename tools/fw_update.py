@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-
 # Copyright 2024 The MITRE Corporation. ALL RIGHTS RESERVED
 # Approved for public release. Distribution unlimited 23-02181-25.
 
@@ -25,19 +24,21 @@ just a zero
 import argparse
 import struct
 import time
+
 import serial
 
 from util import *
 
-
 RESP_OK = b"\x00"
 FRAME_SIZE = 256
+HEADER_SIZE = 22
+TAG_SIZE = 16
 
 
 def send_metadata(ser, metadata, debug=False):
-    assert(len(metadata) == 4)
-    version, size = struct.unpack('<HH', metadata)
-    print(f"Version: {version}\nSize: {size} bytes\n")
+    assert(len(metadata) == HEADER_SIZE)
+    magic, version, fw_size, enc_size = struct.unpack('>IHHH', metadata[:10])
+    print(f"Version: {version}\nSize: {fw_size} bytes\n")
 
     # Handshake for update
     ser.write(b"U")
@@ -67,8 +68,6 @@ def send_frame(ser, frame, debug=False):
 
     resp = ser.read(1)  # Wait for an OK from the bootloader
 
-    time.sleep(0.1)
-
     if resp != RESP_OK:
         raise RuntimeError("ERROR: Bootloader responded with {}".format(repr(resp)))
 
@@ -81,8 +80,12 @@ def update(ser, infile, debug):
     with open(infile, "rb") as fp:
         firmware_blob = fp.read()
 
-    metadata = firmware_blob[:4]
-    firmware = firmware_blob[4:]
+    metadata = firmware_blob[:HEADER_SIZE]
+    firmware = firmware_blob[HEADER_SIZE:-TAG_SIZE]
+    tag = firmware_blob[-TAG_SIZE:]
+
+    if len(firmware) % 16 != 0:
+        raise RuntimeError("ERROR: Ciphertext is {} bytes, not a multiple of 16.".format(len(firmware)))
 
     send_metadata(ser, metadata, debug=debug)
 
@@ -104,18 +107,29 @@ def update(ser, infile, debug):
         raise RuntimeError("ERROR: Bootloader responded to zero length frame with {}".format(repr(resp)))
     print(f"Wrote zero length frame (2 bytes)")
 
-    return 
+    # Send the authentication tag so the bootloader can verify the image.
+    if debug:
+        print_hex(tag)
+
+    ser.write(tag)
+
+    resp = ser.read(1)  # Wait for an OK from the bootloader
+    if resp != RESP_OK:
+        raise RuntimeError("ERROR: Tag verification failed, bootloader responded with {}".format(repr(resp)))
+    print("Tag verified. Update accepted.")
+
+    return
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Firmware Update Tool")
 
     parser.add_argument("--port", help="Provide a path to the Tiva device (default=/dev/ttyACM0)", default='/dev/ttyACM0', required=False)
-    parser.add_argument("--firmware", help="Path to firmware image to load.", required=False)
+    parser.add_argument("--firmware", help="Path to firmware image to load.", required=True)
     parser.add_argument("--debug", help="Enable debugging messages.", action="store_true")
     args = parser.parse_args()
 
-    ser = serial.Serial(args.port, 115200)
+    ser = serial.Serial(args.port, 115200, timeout=2)
 
     update(ser=ser, infile=args.firmware, debug=args.debug)
     ser.close()
