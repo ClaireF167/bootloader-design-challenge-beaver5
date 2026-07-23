@@ -7,41 +7,44 @@
 #include "inc/hw_memmap.h"    // Peripheral Base Addresses
 #include "inc/hw_types.h"     // Boolean type
 #include "inc/tm4c123gh6pm.h" // Peripheral Bit Masks and Registers
-// #include "inc/hw_ints.h" // Interrupt numbers
 
 // Driver API Imports
 #include "driverlib/flash.h"     // FLASH API
 #include "driverlib/interrupt.h" // Interrupt API
 #include "driverlib/sysctl.h"    // System control API (clock/reset)
-
-// Application Imports
 #include "driverlib/gpio.h"
 #include "uart/uart.h"
+
+// Security Imports
+#include <wolfssl/wolfcrypt/settings.h>
+#include <wolfssl/wolfcrypt/aes.h>
+#include "secrets.h"
 
 // Forward Declarations
 void load_firmware(void);
 void boot_firmware(void);
+void invalidate_metadata(void);
 void uart_write_hex_bytes(uint8_t, uint8_t *, uint32_t);
 
 // Firmware Constants
-#define METADATA_BASE 0xFC00 // base address of version and firmware size in Flash
+#define METADATA_BASE 0xFC00 // base address of version, size, and status in Flash
 #define FW_BASE 0x10000      // base address of firmware in Flash
 
 // FLASH Constants
 #define FLASH_PAGESIZE 1024
 #define FLASH_WRITESIZE 4
 
-// Device metadata
-uint16_t * fw_version_address = (uint16_t *)METADATA_BASE;
-uint16_t * fw_size_address = (uint16_t *)(METADATA_BASE + 2);
-uint8_t * fw_release_message_address;
+// Device metadata addresses
+uint16_t *fw_version_address = (uint16_t *)METADATA_BASE;
+uint16_t *fw_size_address    = (uint16_t *)(METADATA_BASE + 2);
+uint32_t *fw_status_address  = (uint32_t *)(METADATA_BASE + 4);
 
-// Firmware Buffer
-unsigned char data[FLASH_PAGESIZE];
+uint8_t *fw_release_message_address;
 
+// Firmware Page Buffer
+unsigned char page_buffer[FLASH_PAGESIZE];
 
 int main(void) {
-
     initialize_uarts(UART0);
 
     uart_write_str(UART0, "Welcome to the BWSI Vehicle Update Service!\n");
@@ -64,156 +67,246 @@ int main(void) {
     }
 }
 
+//Invalidate the currently stored firmware status in Flash
+//This programs the status word to 0x00000000 without erasing the page
+// ensuring that if an update fails midway, the corrupt firmware cannot be booted
+void invalidate_metadata(void) {
+    uint32_t invalid_status = 0x00000000;
+    FlashProgram(&invalid_status, METADATA_BASE + 4, 4);
+}
 
- /*
- * Load the firmware into flash.
+/*
+ * Load and verify the incoming GCM-protected firmware.
  */
 void load_firmware(void) {
-    int frame_length = 0;
     int read = 0;
     uint32_t rcv = 0;
-
-    uint32_t data_index = 0;
     uint32_t page_addr = FW_BASE;
-    uint32_t version = 0;
-    uint32_t size = 0;
+    uint32_t data_index = 0;
 
-    // Get version.
-    rcv = uart_read(UART0, BLOCKING, &read);
-    version = (uint32_t)rcv;
-    rcv = uart_read(UART0, BLOCKING, &read);
-    version |= (uint32_t)rcv << 8;
+    Aes gcm;
+    int ret;
 
-    // Get size.
-    rcv = uart_read(UART0, BLOCKING, &read);
-    size = (uint32_t)rcv;
-    rcv = uart_read(UART0, BLOCKING, &read);
-    size |= (uint32_t)rcv << 8;
+    // Read 22-byte GCM header
+    uint8_t header[22];
+    for (int i = 0; i < 22; i++) {
+        header[i] = uart_read(UART0, BLOCKING, &read);
+    }
 
-    // Compare to old version and abort if older (note special case for version 0).
-    // If no metadata available (0xFFFF), accept version 1
+    //Parse header fields (magic, version, sizes, and IV)
+    uint32_t magic = ((uint32_t)header[0] << 24) | ((uint32_t)header[1] << 16) | 
+                     ((uint32_t)header[2] << 8) | header[3];
+    uint16_t version = ((uint16_t)header[4] << 8) | header[5];
+    uint16_t fw_size = ((uint16_t)header[6] << 8) | header[7];
+    uint16_t enc_size = ((uint16_t)header[8] << 8) | header[9];
+    uint8_t *iv = &header[10];
+
+    // Read the rollback counter (old version)
     uint16_t old_version = *fw_version_address;
     if (old_version == 0xFFFF) {
         old_version = 1;
     }
 
+    // Validate metadata header magic and sizes
+    if (magic != 0x42354657 || fw_size > 30720 || enc_size > 32768) {
+        uart_write(UART0, ERROR);
+        SysCtlReset();
+        return;
+    }
+
+    // Version/Anti-rollback check
     if (version != 0 && version < old_version) {
-        uart_write(UART0, ERROR); // Reject the metadata.
-        SysCtlReset();            // Reset device
+        uart_write(UART0, ERROR);
+        SysCtlReset();
         return;
     } else if (version == 0) {
-        // If debug firmware, don't change version
+        // Debug mode, preserve version#
         version = old_version;
     }
 
-    // Write new firmware size and version to Flash
-    // Create 32 bit word for flash programming, version is at lower address, size is at higher address
-    uint32_t metadata = ((size & 0xFFFF) << 16) | (version & 0xFFFF);
-    program_flash((uint8_t *) METADATA_BASE, (uint8_t *)(&metadata), 4);
+    //Initialize AES-128-GCM Decryption(12-byte IV)
+    ret = wc_AesInit(&gcm, NULL, INVALID_DEVID);
+    if (ret != 0) {
+        uart_write(UART0, ERROR);
+        SysCtlReset();
+        return;
+    }
 
-    uart_write(UART0, OK); // Acknowledge the metadata.
+    ret = wc_AesGcmDecryptInit(&gcm, aes_key, 16, iv, 12);
+    if (ret != 0) {
+        uart_write(UART0, ERROR);
+        SysCtlReset();
+        return;
+    }
 
-    /* Loop here until you can get all your characters and stuff */
+    // Send metadata OK and invalidate current firmware status
+    uart_write(UART0, OK);
+    invalidate_metadata();
+
+    //Buffers for block-by-block GCM decrypt
+    uint8_t enc_block[16];
+    uint8_t dec_block[16];
+    
+    // Pass 22-byte header AAD in first GCM decrypt update
+    uint8_t *aad = header;
+    uint32_t aad_sz = 22;
+
     while (1) {
-
-        // Get two bytes for the length.
+        // Read 2-byte frame length,big-endian
         rcv = uart_read(UART0, BLOCKING, &read);
-        frame_length = (int)rcv << 8;
+        int frame_length = (int)rcv << 8;
         rcv = uart_read(UART0, BLOCKING, &read);
         frame_length += (int)rcv;
 
-        // Get the number of bytes specified
-        for (int i = 0; i < frame_length; ++i) {
-            data[data_index] = uart_read(UART0, BLOCKING, &read);
-            data_index += 1;
-        } // for
+        //End of Stream (EOF) frame received
+        if (frame_length == 0) {
+            uart_write(UART0, OK);
+            break;
+        }
 
-        // If we filed our page buffer, program it
-        if (data_index == FLASH_PAGESIZE || frame_length == 0) {
-            // Try to write flash and check for error
-            if (program_flash((uint8_t *) page_addr, data, data_index)) {
-                uart_write(UART0, ERROR); // Reject the firmware
-                SysCtlReset();            // Reset device
+        //Check frame length (must be multiple of 16 for GCM block alignments)
+        if (frame_length % 16 != 0 || frame_length > FLASH_PAGESIZE) {
+            uart_write(UART0, ERROR);
+            SysCtlReset();
+            return;
+        }
+
+        // Read and decrypt the frame block-by-block (16 bytes each)
+        for (int offset = 0; offset < frame_length; offset += 16) {
+            // Read 16-byte block from UART
+            for (int b = 0; b < 16; b++) {
+                enc_block[b] = uart_read(UART0, BLOCKING, &read);
+            }
+
+            // Decrypt GCM block (passing AAD on the first block only)
+            ret = wc_AesGcmDecryptUpdate(&gcm, dec_block, enc_block, 16, aad, aad_sz);
+            if (ret != 0) {
+                uart_write(UART0, ERROR);
+                SysCtlReset();
                 return;
             }
 
-            // Update to next page
-            page_addr += FLASH_PAGESIZE;
-            data_index = 0;
+            // Clear AAD pointer so it is only passed once
+            aad = NULL;
+            aad_sz = 0;
 
-            // If at end of firmware, go to main
-            if (frame_length == 0) {
-                uart_write(UART0, OK);
-                break;
+            // Save decrypted plaintext to the page buffer
+            for (int b = 0; b < 16; b++) {
+                page_buffer[data_index] = dec_block[b];
+                data_index++;
             }
-        } // if
 
-        uart_write(UART0, OK); // Acknowledge the frame.
-    } // while(1)
+            // If page buffer is full, write it to Flash page
+            if (data_index == FLASH_PAGESIZE) {
+                if (program_flash((uint8_t *)page_addr, page_buffer, FLASH_PAGESIZE)) {
+                    uart_write(UART0, ERROR);
+                    SysCtlReset();
+                    return;
+                }
+                page_addr += FLASH_PAGESIZE;
+                data_index = 0;
+            }
+        }
+
+        //Acknowledge the frame
+        uart_write(UART0, OK);
+    }
+
+    // Flash any remaining bytes in page buffer
+    if (data_index > 0) {
+        if (program_flash((uint8_t *)page_addr, page_buffer, data_index)) {
+            uart_write(UART0, ERROR);
+            SysCtlReset();
+            return;
+        }
+    }
+
+    // Read the 16-Byte AES-GCM Authentication Tag from UART
+    uint8_t received_tag[16];
+    for (int i = 0; i < 16; i++) {
+        received_tag[i] = uart_read(UART0, BLOCKING, &read);
+    }
+
+    // Verify tag and finalize GCM decryption
+    ret = wc_AesGcmDecryptFinal(&gcm, received_tag, 16);
+    if (ret != 0) {
+        uart_write(UART0, ERROR);
+        SysCtlReset();
+        return;
+    }
+
+    // Done successfully, commit version, size, and set valid status (0x5A5A5A5A) to Flash
+    uint32_t metadata_buf[2];
+    metadata_buf[0] = ((fw_size & 0xFFFF) << 16) | (version & 0xFFFF);
+    metadata_buf[1] = 0x5A5A5A5A;
+
+    if (program_flash((uint8_t *)METADATA_BASE, (uint8_t *)metadata_buf, 8)) {
+        uart_write(UART0, ERROR);
+        SysCtlReset();
+        return;
+    }
+
+    // Send final OK
+    uart_write(UART0, OK);
 }
 
 /*
- * Program a stream of bytes to the flash.
- * This function takes the starting address of a 1KB page, a pointer to the
- * data to write, and the number of byets to write.
- *
- * This functions performs an erase of the specified flash page before writing
- * the data.
+ * Program a stream of bytes to the flash, erasing the page first.
  */
-long program_flash(void* page_addr, unsigned char * data, unsigned int data_len) {
+long program_flash(void *page_addr, unsigned char *data, unsigned int data_len) {
     uint32_t word = 0;
     int ret;
     int i;
 
     // Erase next FLASH page
-    FlashErase((uint32_t) page_addr);
+    FlashErase((uint32_t)page_addr);
 
-    // Clear potentially unused bytes in last word
-    // If data not a multiple of 4 (word size), program up to the last word
-    // Then create temporary variable to create a full last word
+    // Clear leftover unused bytes word
     if (data_len % FLASH_WRITESIZE) {
-        // Get number of unused bytes
         int rem = data_len % FLASH_WRITESIZE;
         int num_full_bytes = data_len - rem;
 
-        // Program up to the last word
-        ret = FlashProgram((unsigned long *)data, (uint32_t) page_addr, num_full_bytes);
+        ret = FlashProgram((unsigned long *)data, (uint32_t)page_addr, num_full_bytes);
         if (ret != 0) {
             return ret;
         }
 
-        // Create last word variable -- fill unused with 0xFF
+        // Create last word (shift register MSB->LSB)
         for (i = 0; i < rem; i++) {
-            word = (word >> 8) | (data[num_full_bytes + i] << 24); // Essentially a shift register from MSB->LSB
+            word = (word >> 8) | (data[num_full_bytes + i] << 24);
         }
         for (i = i; i < 4; i++) {
             word = (word >> 8) | 0xFF000000;
         }
 
-        // Program word
-        return FlashProgram(&word, (uint32_t) page_addr + num_full_bytes, 4);
+        return FlashProgram(&word, (uint32_t)page_addr + num_full_bytes, 4);
     } else {
-        // Write full buffer of 4-byte words
-        return FlashProgram((unsigned long *)data, (uint32_t) page_addr, data_len);
+        return FlashProgram((unsigned long *)data, (uint32_t)page_addr, data_len);
     }
 }
 
+/*
+ * Boot the verified application firmware.
+ */
 void boot_firmware(void) {
-    // Check if firmware loaded
+    //Error check for firmware
     int fw_present = 0;
-    for (uint8_t* i = (uint8_t*) FW_BASE; i < (uint8_t*) FW_BASE + 20; i++) {
+    for (uint8_t *i = (uint8_t *)FW_BASE; i < (uint8_t *)FW_BASE + 20; i++) {
         if (*i != 0xFF) {
             fw_present = 1;
         }
     }
 
-    if (!fw_present) {
-        uart_write_str(UART0, "No firmware loaded. Please RESET device.\n");
-        while (1) { }           // Reset device
+    // Check GCM verification status word
+    uint32_t status = *fw_status_address;
+
+    if (!fw_present || status != 0x5A5A5A5A) {
+        uart_write_str(UART0, "No valid/authenticated firmware loaded. Please update first.\n");
+        while (1) { } // Keep device locked
         return;
     }
 
-    // compute the release message address, and then print it
+    // Compute release message location in flash and print it
     uint16_t fw_size = *fw_size_address;
     fw_release_message_address = (uint8_t *)(FW_BASE + fw_size);
     uart_write_str(UART0, (char *)fw_release_message_address);
@@ -223,18 +316,20 @@ void boot_firmware(void) {
           "BX R0\n\t");
 }
 
-void uart_write_hex_bytes(uint8_t uart, uint8_t * start, uint32_t len) {
-    for (uint8_t * cursor = start; cursor < (start + len); cursor += 1) {
+void uart_write_hex_bytes(uint8_t uart, uint8_t *start, uint32_t len) {
+    for (uint8_t *cursor = start; cursor < (start + len); cursor += 1) {
         uint8_t data = *((uint8_t *)cursor);
         uint8_t right_nibble = data & 0xF;
         uint8_t left_nibble = (data >> 4) & 0xF;
         char byte_str[3];
+
         if (right_nibble > 9) {
             right_nibble += 0x37;
         } else {
             right_nibble += 0x30;
         }
         byte_str[1] = right_nibble;
+
         if (left_nibble > 9) {
             left_nibble += 0x37;
         } else {

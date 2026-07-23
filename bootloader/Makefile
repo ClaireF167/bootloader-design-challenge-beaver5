@@ -6,7 +6,7 @@ LIB=../lib
 INC=./inc
 LDNAME=bootloader.ld
 WOLFSSL=../lib/wolfssl
-
+WOLFSSL_ARCHIVE=${WOLFSSL}/IDE/GCC-ARM/Build/libwolfssl.a
 DRIVERLIB_ARCHIVE=${LIB}/driverlib/bin/libdriver.a
 UART_ARCHIVE=${LIB}/uart/bin/uart.a
 
@@ -24,7 +24,7 @@ all: bootloader
 bootloader: driverlib
 bootloader: uart
 # Uncomment to compile wolfssl, must `git submodule update --init --recursive` first!
-#bootloader: wolfssl
+bootloader: wolfssl
 
 driverlib:
 	make -C ${LIB}/driverlib
