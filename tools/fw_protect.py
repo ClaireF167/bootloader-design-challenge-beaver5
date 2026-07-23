@@ -31,6 +31,6 @@ def protect_firmware(infile, outfile, version, message):
         outfile.write(firmware_blob)
 
 
-if _name_ == "_main_":
+if __name__ == "_main_":
     parser = argparse.ArgumentParser(description="Firmware Update Tool")
     parse
