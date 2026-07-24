@@ -10,7 +10,7 @@ Firmware Bundle-and-Protect Tool
 import argparse
 import struct
 from Crypto.Cipher import AES 
-from Crypto.Cipher import get_random_bytes 
+from Crypto.Random import get_random_bytes 
 
 
 def load_aes_key():
