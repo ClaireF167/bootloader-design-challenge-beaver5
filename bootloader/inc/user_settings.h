@@ -58,10 +58,8 @@ extern "C" {
 #undef USE_FAST_MATH
 #if 0
     #define USE_FAST_MATH
-
     #undef  TFM_TIMING_RESISTANT
     #define TFM_TIMING_RESISTANT
-
     /* Optimizations */
     //#define TFM_ARM
 #endif
@@ -92,7 +90,6 @@ extern "C" {
 #undef  HAVE_FIPS_VERSION_MINOR
 #if 0
     #define HAVE_FIPS
-
     /* Choose a FIPS version */
     #if 0
         /* FIPS 140-2 */
@@ -113,7 +110,6 @@ extern "C" {
     #endif
 #endif
 
-
 /* ------------------------------------------------------------------------- */
 /* Crypto */
 /* ------------------------------------------------------------------------- */
@@ -121,7 +117,7 @@ extern "C" {
 #undef NO_RSA
 #if 0
     #ifdef USE_FAST_MATH
-        /* Maximum math bits (Max RSA key bits * 2) */
+        /* Maximum math bits (Max RSA key bits  *2)*/
         #undef  FP_MAX_BITS
         #define FP_MAX_BITS     4096
     #endif
@@ -162,11 +158,9 @@ extern "C" {
 #undef HAVE_ECC
 #if 0
     #define HAVE_ECC
-
     /* Manually define enabled curves */
     #undef  ECC_USER_CURVES
     #define ECC_USER_CURVES
-
     #ifdef ECC_USER_CURVES
         /* Manual Curve Selection */
         //#define HAVE_ECC192
@@ -199,13 +193,10 @@ extern "C" {
     #ifdef HAVE_FIPS
         #undef  HAVE_ECC_CDH
         #define HAVE_ECC_CDH /* Enable cofactor support */
-
         #undef NO_STRICT_ECDSA_LEN
         #define NO_STRICT_ECDSA_LEN /* Do not force fixed len w/ FIPS */
-
         #undef  WOLFSSL_VALIDATE_ECC_IMPORT
         #define WOLFSSL_VALIDATE_ECC_IMPORT /* Validate import */
-
         #undef  WOLFSSL_ECDSA_SET_K
         #define WOLFSSL_ECDSA_SET_K
     #endif
@@ -216,7 +207,7 @@ extern "C" {
 
     /* Use alternate ECC size for ECC math */
     #ifdef USE_FAST_MATH
-        /* MAX ECC BITS = ROUND8(MAX ECC) * 2 */
+        /* MAX ECC BITS = ROUND8(MAX ECC)  *2*/
         #ifdef NO_RSA
             /* Custom fastmath size if not using RSA */
             #undef  FP_MAX_BITS
@@ -257,37 +248,33 @@ extern "C" {
     #define NO_DH
 #endif
 
-
 /* AES */
 #undef NO_AES
 #if 1
 	#undef  HAVE_AES_CBC
 	#define HAVE_AES_CBC
-
 	#undef  HAVE_AESGCM
     #define HAVE_AESGCM
 
     /* GCM Method: GCM_SMALL, GCM_WORD32 or GCM_TABLE */
+    #undef  GCM_SMALL
     #define GCM_SMALL
-        
+
+    /* FIXED: Enable AES-GCM Incremental/Streaming APIs (Init/Update/Final) */
     #undef  WOLFSSL_AESGCM_STREAM
     #define WOLFSSL_AESGCM_STREAM
-    
+
     #undef  WOLFSSL_AES_DIRECT
     //#define WOLFSSL_AES_DIRECT
-
     #undef  HAVE_AES_ECB
     //#define HAVE_AES_ECB
-
     #undef  WOLFSSL_AES_COUNTER
     //#define WOLFSSL_AES_COUNTER
-
     #undef  HAVE_AESCCM
     //#define HAVE_AESCCM
 #else
     #define NO_AES
 #endif
-
 
 /* DES3 */
 #undef NO_DES3
@@ -302,7 +289,6 @@ extern "C" {
 #if 0
     #define HAVE_CHACHA
     #define HAVE_POLY1305
-
     /* Needed for Poly1305 */
     #undef  HAVE_ONE_TIME_AUTH
     #define HAVE_ONE_TIME_AUTH
@@ -314,13 +300,11 @@ extern "C" {
 #if 0
     #define HAVE_CURVE25519
     #define HAVE_ED25519 /* ED25519 Requires SHA512 */
-
     /* Optionally use small math (less flash usage, but much slower) */
     #if 1
         #define CURVED25519_SMALL
     #endif
 #endif
-
 
 /* ------------------------------------------------------------------------- */
 /* Hashing */
@@ -339,7 +323,6 @@ extern "C" {
 #if 1
     /* not unrolled - ~2k smaller and ~25% slower */
     //#define USE_SLOW_SHA256
-
     /* Sha224 */
     #if 0
         #define WOLFSSL_SHA224
@@ -352,13 +335,11 @@ extern "C" {
 #undef WOLFSSL_SHA512
 #if 0
     #define WOLFSSL_SHA512
-
     /* Sha384 */
     #undef  WOLFSSL_SHA384
     #if 0
         #define WOLFSSL_SHA384
     #endif
-
     /* over twice as small, but 50% slower */
     //#define USE_SLOW_SHA512
 #endif
@@ -372,7 +353,6 @@ extern "C" {
 /* MD5 */
 #undef  NO_MD5
 #if 0
-
 #else
     #define NO_MD5
 #endif
@@ -389,7 +369,6 @@ extern "C" {
     #define WOLFSSL_CMAC
 #endif
 
-
 /* ------------------------------------------------------------------------- */
 /* Benchmark / Test */
 /* ------------------------------------------------------------------------- */
@@ -399,18 +378,14 @@ extern "C" {
 
 #undef  USE_CERT_BUFFERS_2048
 #define USE_CERT_BUFFERS_2048
-
 //#undef  USE_CERT_BUFFERS_1024
 //#define USE_CERT_BUFFERS_1024
-
 #undef  USE_CERT_BUFFERS_256
 #define USE_CERT_BUFFERS_256
-
 
 /* ------------------------------------------------------------------------- */
 /* Debugging */
 /* ------------------------------------------------------------------------- */
-
 #undef DEBUG_WOLFSSL
 #undef NO_ERROR_STRINGS
 #if 0
@@ -421,32 +396,27 @@ extern "C" {
     #endif
 #endif
 
-
 /* ------------------------------------------------------------------------- */
 /* Memory */
 /* ------------------------------------------------------------------------- */
-
 /* Override Memory API's */
 #if 0
     #undef  XMALLOC_OVERRIDE
     #define XMALLOC_OVERRIDE
-
     /* prototypes for user heap override functions */
     /* Note: Realloc only required for normal math */
     #include <stddef.h>  /* for size_t */
     extern void *myMalloc(size_t n, void* heap, int type);
     extern void myFree(void *p, void* heap, int type);
-    extern void *myRealloc(void *p, size_t n, void* heap, int type);
-
+    extern void *myRealloc(void* p, size_t n, void* heap, int type);
     #define XMALLOC(n, h, t)     myMalloc(n, h, t)
     #define XFREE(p, h, t)       myFree(p, h, t)
     #define XREALLOC(p, n, h, t) myRealloc(p, n, h, t)
 #endif
 
-#if 1
+#if 0
     /* Static memory requires fast math */
     //#define WOLFSSL_STATIC_MEMORY
-
     /* Disable fallback malloc/free */
     #define WOLFSSL_NO_MALLOC
     #if 1
@@ -458,12 +428,10 @@ extern "C" {
 #if 0
     #undef  USE_WOLFSSL_MEMORY
     #define USE_WOLFSSL_MEMORY
-
     /* Use this to measure / print heap usage */
     #if 1
         #undef  WOLFSSL_TRACK_MEMORY
         #define WOLFSSL_TRACK_MEMORY
-
         #undef  WOLFSSL_DEBUG_MEMORY
         #define WOLFSSL_DEBUG_MEMORY
     #endif
@@ -474,11 +442,9 @@ extern "C" {
     #endif
 #endif
 
-
 /* ------------------------------------------------------------------------- */
 /* Port */
 /* ------------------------------------------------------------------------- */
-
 /* Override Current Time */
 /* Allows custom "custom_time()" function to be used for benchmark */
 #define WOLFSSL_USER_CURRTIME
@@ -487,11 +453,9 @@ extern "C" {
 extern unsigned long my_time(long long* timer);
 #define XTIME my_time
 
-
 /* ------------------------------------------------------------------------- */
 /* RNG */
 /* ------------------------------------------------------------------------- */
-
 /* Seed Source */
 /* Size of returned HW RNG value */
 #define CUSTOM_RAND_TYPE      unsigned int
@@ -508,13 +472,11 @@ extern unsigned int my_rng_seed_gen(void);
 #else
     #undef  WC_NO_HASHDRBG
     #define WC_NO_HASHDRBG
-
     /* Bypass P-RNG and use only HW RNG */
     extern int my_rng_gen_block(unsigned char* output, unsigned int sz);
     #undef  CUSTOM_RAND_GENERATE_BLOCK
     #define CUSTOM_RAND_GENERATE_BLOCK  my_rng_gen_block
 #endif
-
 
 /* ------------------------------------------------------------------------- */
 /* Custom Standard Lib */
@@ -523,36 +485,26 @@ extern unsigned int my_rng_seed_gen(void);
 #undef STRING_USER
 #if 0
     #define STRING_USER
-
     #include <string.h>
-
     #undef  USE_WOLF_STRSEP
     #define USE_WOLF_STRSEP
     #define XSTRSEP(s1,d)     wc_strsep((s1),(d))
-
     #undef  USE_WOLF_STRTOK
     #define USE_WOLF_STRTOK
     #define XSTRTOK(s1,d,ptr) wc_strtok((s1),(d),(ptr))
-
     #define XSTRNSTR(s1,s2,n) mystrnstr((s1),(s2),(n))
-
     #define XMEMCPY(d,s,l)    memcpy((d),(s),(l))
     #define XMEMSET(b,c,l)    memset((b),(c),(l))
     #define XMEMCMP(s1,s2,n)  memcmp((s1),(s2),(n))
     #define XMEMMOVE(d,s,l)   memmove((d),(s),(l))
-
     #define XSTRLEN(s1)       strlen((s1))
     #define XSTRNCPY(s1,s2,n) strncpy((s1),(s2),(n))
     #define XSTRSTR(s1,s2)    strstr((s1),(s2))
-
     #define XSTRNCMP(s1,s2,n)     strncmp((s1),(s2),(n))
     #define XSTRNCAT(s1,s2,n)     strncat((s1),(s2),(n))
     #define XSTRNCASECMP(s1,s2,n) strncasecmp((s1),(s2),(n))
-
     #define XSNPRINTF snprintf
 #endif
-
-
 
 /* ------------------------------------------------------------------------- */
 /* Enable Features */
@@ -573,19 +525,14 @@ extern unsigned int my_rng_seed_gen(void);
 
 #undef  KEEP_PEER_CERT
 //#define KEEP_PEER_CERT
-
 #undef  HAVE_COMP_KEY
 //#define HAVE_COMP_KEY
-
 #undef NO_TLS
 #define NO_TLS
-
 #undef  HAVE_TLS_EXTENSIONS
 #define HAVE_TLS_EXTENSIONS
-
 #undef  HAVE_SUPPORTED_CURVES
 #define HAVE_SUPPORTED_CURVES
-
 #undef  WOLFSSL_BASE64_ENCODE
 #define WOLFSSL_BASE64_ENCODE
 
@@ -596,22 +543,17 @@ extern unsigned int my_rng_seed_gen(void);
     #define NO_SESSION_CACHE
 #endif
 
-
 /* ------------------------------------------------------------------------- */
 /* Disable Features */
 /* ------------------------------------------------------------------------- */
 #undef  NO_WOLFSSL_SERVER
 #define NO_WOLFSSL_SERVER
-
 #undef  NO_WOLFSSL_CLIENT
 #define NO_WOLFSSL_CLIENT
-
 #undef  NO_CRYPT_TEST
 #define NO_CRYPT_TEST
-
 #undef  NO_CRYPT_BENCHMARK
 #define NO_CRYPT_BENCHMARK
-
 #undef  WOLFCRYPT_ONLY
 #define WOLFCRYPT_ONLY
 
@@ -620,56 +562,39 @@ extern unsigned int my_rng_seed_gen(void);
 /* Slower, but about 1k smaller */
 #undef  NO_INLINE
 //#define NO_INLINE
-
 #undef  NO_FILESYSTEM
 #define NO_FILESYSTEM
-
 #undef  NO_WRITEV
 #define NO_WRITEV
-
 #undef  NO_MAIN_DRIVER
 #define NO_MAIN_DRIVER
-
 #undef  NO_DEV_RANDOM
 #define NO_DEV_RANDOM
-
 #undef  NO_DSA
 #define NO_DSA
-
 #undef  NO_RC4
 #define NO_RC4
-
 #undef  NO_OLD_TLS
 #define NO_OLD_TLS
-
 #undef  NO_PSK
 #define NO_PSK
-
 #undef  NO_MD4
 #define NO_MD4
-
 #undef  NO_PWDBASED
 #define NO_PWDBASED
-
 #undef  NO_CODING
 //#define NO_CODING
-
 #undef  NO_ASN_TIME
 //#define NO_ASN_TIME
-
 #undef  NO_CERTS
 #define NO_CERTS
-
 #undef  NO_SIG_WRAPPER
 //#define NO_SIG_WRAPPER
-
 #undef WOLFSSL_IGNORE_FILE_WARN
 #define WOLFSSL_IGNORE_FILE_WARN
-
 
 #ifdef __cplusplus
 }
 #endif
 
 #endif /* WOLFSSL_USER_SETTINGS_H */
-
