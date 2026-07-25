@@ -117,7 +117,7 @@ extern "C" {
 #undef NO_RSA
 #if 0
     #ifdef USE_FAST_MATH
-        /* Maximum math bits (Max RSA key bits  *2)*/
+        /* Maximum math bits (Max RSA key bits  *2)* /
         #undef  FP_MAX_BITS
         #define FP_MAX_BITS     4096
     #endif
@@ -207,7 +207,7 @@ extern "C" {
 
     /* Use alternate ECC size for ECC math */
     #ifdef USE_FAST_MATH
-        /* MAX ECC BITS = ROUND8(MAX ECC)  *2*/
+        /* MAX ECC BITS = ROUND8(MAX ECC)  *2* /
         #ifdef NO_RSA
             /* Custom fastmath size if not using RSA */
             #undef  FP_MAX_BITS
@@ -260,7 +260,6 @@ extern "C" {
     #undef  GCM_SMALL
     #define GCM_SMALL
 
-    /* FIXED: Enable AES-GCM Incremental/Streaming APIs (Init/Update/Final) */
     #undef  WOLFSSL_AESGCM_STREAM
     #define WOLFSSL_AESGCM_STREAM
 
@@ -414,7 +413,7 @@ extern "C" {
     #define XREALLOC(p, n, h, t) myRealloc(p, n, h, t)
 #endif
 
-#if 0
+#if 1
     /* Static memory requires fast math */
     //#define WOLFSSL_STATIC_MEMORY
     /* Disable fallback malloc/free */
@@ -456,27 +455,11 @@ extern unsigned long my_time(long long* timer);
 /* ------------------------------------------------------------------------- */
 /* RNG */
 /* ------------------------------------------------------------------------- */
-/* Seed Source */
-/* Size of returned HW RNG value */
-#define CUSTOM_RAND_TYPE      unsigned int
-extern unsigned int my_rng_seed_gen(void);
-#undef  CUSTOM_RAND_GENERATE
-#define CUSTOM_RAND_GENERATE  my_rng_seed_gen
-
-/* Choose RNG method */
-#if 1
-    /* Use built-in P-RNG (SHA256 based) with HW RNG */
-    /* P-RNG + HW RNG (P-RNG is ~8K) */
-    #undef  HAVE_HASHDRBG
-    #define HAVE_HASHDRBG
-#else
-    #undef  WC_NO_HASHDRBG
-    #define WC_NO_HASHDRBG
-    /* Bypass P-RNG and use only HW RNG */
-    extern int my_rng_gen_block(unsigned char* output, unsigned int sz);
-    #undef  CUSTOM_RAND_GENERATE_BLOCK
-    #define CUSTOM_RAND_GENERATE_BLOCK  my_rng_gen_block
-#endif
+/* Disable RNG to prevent any dynamic allocations (malloc) on bare-metal */
+#undef  WC_NO_RNG
+#define WC_NO_RNG
+#undef  WC_NO_HASHDRBG
+#define WC_NO_HASHDRBG
 
 /* ------------------------------------------------------------------------- */
 /* Custom Standard Lib */
