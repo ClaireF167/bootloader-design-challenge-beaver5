@@ -1,7 +1,10 @@
 // Copyright 2024 The MITRE Corporation. ALL RIGHTS RESERVED
 // Approved for public release. Distribution unlimited 23-02181-25.
 
+// Force GCM Stream macros to be active
+
 #include "bootloader.h"
+#include <string.h>
 
 // Hardware Imports
 #include "inc/hw_memmap.h"    // Peripheral Base Addresses
@@ -41,8 +44,8 @@ uint32_t *fw_status_address  = (uint32_t *)(METADATA_BASE + 4);
 
 uint8_t *fw_release_message_address;
 
-// Firmware Page Buffer
-unsigned char page_buffer[FLASH_PAGESIZE];
+// Firmware Page Buffer (aligned to 4-byte word boundary)
+unsigned char page_buffer[FLASH_PAGESIZE] __attribute__((aligned(4)));
 
 int main(void) {
     initialize_uarts(UART0);
@@ -55,7 +58,8 @@ int main(void) {
         uint32_t instruction = uart_read(UART0, BLOCKING, &resp);
 
         if (instruction == UPDATE) {
-            uart_write_str(UART0, "U");
+            // Write a deterministic, multi-character handshake response
+            uart_write_str(UART0, "U_READY\n");
             load_firmware();
             uart_write_str(UART0, "Loaded new firmware.\n");
             nl(UART0);
@@ -84,11 +88,17 @@ void load_firmware(void) {
     uint32_t page_addr = FW_BASE;
     uint32_t data_index = 0;
 
-    Aes gcm;
+    // Declared static to prevent Stack Overflow on the TM4C's limited stack!
+    static Aes gcm;
     int ret;
 
-    // Read 22-byte GCM header
-    uint8_t header[22];
+    // Buffers for block-by-block GCM decrypt (aligned to 4-byte word boundary)
+    // Declared here to prevent stack unalignment faults during optimized wolfSSL operations
+    uint8_t enc_block[16] __attribute__((aligned(4)));
+    uint8_t dec_block[16] __attribute__((aligned(4)));
+
+    // Read 22-byte GCM header (aligned to 4-byte word boundary)
+    uint8_t header[24] __attribute__((aligned(4)));
     for (int i = 0; i < 22; i++) {
         header[i] = uart_read(UART0, BLOCKING, &read);
     }
@@ -143,13 +153,11 @@ void load_firmware(void) {
     uart_write(UART0, OK);
     invalidate_metadata();
 
-    //Buffers for block-by-block GCM decrypt
-    uint8_t enc_block[16];
-    uint8_t dec_block[16];
-    
-    // Pass 22-byte header AAD in first GCM decrypt update
+    // Pass 22-byte header AAD in first GCM decrypt update block of Frame 0
     uint8_t *aad = header;
     uint32_t aad_sz = 22;
+
+    static uint8_t frame_buf[FLASH_PAGESIZE] __attribute__((aligned(4)));
 
     while (1) {
         // Read 2-byte frame length,big-endian
@@ -171,32 +179,28 @@ void load_firmware(void) {
             return;
         }
 
-        // Read and decrypt the frame block-by-block (16 bytes each)
+        // Read the ENTIRE frame first, with no processing in between, so bytes are never dropped while we're busy decrypting
+        for (int i = 0; i < frame_length; i++) {
+            frame_buf[i] = uart_read(UART0, BLOCKING, &read);
+        }
+        
         for (int offset = 0; offset < frame_length; offset += 16) {
-            // Read 16-byte block from UART
-            for (int b = 0; b < 16; b++) {
-                enc_block[b] = uart_read(UART0, BLOCKING, &read);
-            }
-
-            // Decrypt GCM block (passing AAD on the first block only)
-            ret = wc_AesGcmDecryptUpdate(&gcm, dec_block, enc_block, 16, aad, aad_sz);
+            ret = wc_AesGcmDecryptUpdate(&gcm, dec_block, &frame_buf[offset], 16, aad, aad_sz);
             if (ret != 0) {
                 uart_write(UART0, ERROR);
                 SysCtlReset();
                 return;
             }
 
-            // Clear AAD pointer so it is only passed once
+            // Clear AAD so it is only passed once, on the very first block
             aad = NULL;
             aad_sz = 0;
 
-            // Save decrypted plaintext to the page buffer
             for (int b = 0; b < 16; b++) {
                 page_buffer[data_index] = dec_block[b];
                 data_index++;
             }
 
-            // If page buffer is full, write it to Flash page
             if (data_index == FLASH_PAGESIZE) {
                 if (program_flash((uint8_t *)page_addr, page_buffer, FLASH_PAGESIZE)) {
                     uart_write(UART0, ERROR);
@@ -246,6 +250,9 @@ void load_firmware(void) {
         return;
     }
 
+    // Wipe GCM key structure from RAM before booting to protect secrets
+    memset(&gcm, 0, sizeof(gcm));
+
     // Send final OK
     uart_write(UART0, OK);
 }
@@ -253,7 +260,7 @@ void load_firmware(void) {
 /*
  * Program a stream of bytes to the flash, erasing the page first.
  */
-long program_flash(void *page_addr, unsigned char *data, unsigned int data_len) {
+long program_flash(void *page_addr, unsigned char* data, unsigned int data_len) {
     uint32_t word = 0;
     int ret;
     int i;
@@ -299,10 +306,8 @@ void boot_firmware(void) {
 
     // Check GCM verification status word
     uint32_t status = *fw_status_address;
-
     if (!fw_present || status != 0x5A5A5A5A) {
         uart_write_str(UART0, "No valid/authenticated firmware loaded. Please update first.\n");
-        while (1) { } // Keep device locked
         return;
     }
 

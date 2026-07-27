@@ -9,26 +9,55 @@ Firmware Bundle-and-Protect Tool
 """
 import argparse
 import struct
+from Crypto.Cipher import AES 
+from Crypto.Random import get_random_bytes 
+
+
+def load_aes_key():
+    #gets AES key from build
+    with open("secret_build_output.txt", "r") as fp:
+        for line in fp:
+            line = line.strip() #whats w the strip
+            if line.startswith("AES_KEY="): #how dyk it starts with this
+                return bytes.fromhex(line.split("=", 1)[1])
+    raise ValueError(f"AES_KEY not found in {'secret_build_output.txt'}")#what is this
 
 
 def protect_firmware(infile, outfile, version, message):
+    aes_key = load_aes_key()
+
     # Load firmware binary from infile
     with open(infile, "rb") as fp:
         firmware = fp.read()
 
+    fw_size = len(firmware)
+
     # Append null-terminated message to end of firmware
-    firmware_and_message = firmware + message.encode() + b"\00"
+    plaintext = firmware + message.encode() + b"\00" #why
 
-    # Pack version and size into two little-endian shorts
-    metadata = struct.pack('<H', version) + struct.pack('<H', len(firmware))
-    assert(len(metadata) == 4)
+    # pad plaintext to a 16-byte thing 
+    pad_len = (-len(plaintext)) % 16
+    plaintext += b"\x00" * pad_len
+    enc_size = len(plaintext)
 
-    # Append firmware and message to metadata
-    firmware_blob = metadata + firmware_and_message
+     # Random IV for AES-GCM 
+    iv = get_random_bytes(12)
 
-    # Write firmware blob to outfile
-    with open(outfile, "wb+") as outfile:
-        outfile.write(firmware_blob)
+    # 22-byte header: magic(4) + version(2) + fw_size(2) + enc_size(2) + iv(12)
+    header = struct.pack(">IHHH", 0x42354657, version, fw_size, enc_size) + iv
+    assert len(header) == 22
+
+    # Encrypt firmware+message
+    # size/IV can't be tampered with without breaking the tag
+    cipher = AES.new(aes_key, AES.MODE_GCM, nonce=iv, mac_len=16)
+    cipher.update(header)
+    ciphertext, tag = cipher.encrypt_and_digest(plaintext)
+
+    # Final protected blob: header + ciphertext + 16-byte tag
+    firmware_blob = header + ciphertext + tag
+
+    with open(outfile, "wb+") as fp:
+        fp.write(firmware_blob)
 
 
 if __name__ == "__main__":
