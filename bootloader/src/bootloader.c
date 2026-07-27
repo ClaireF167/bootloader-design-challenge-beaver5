@@ -32,10 +32,12 @@ void uart_write_hex_bytes(uint8_t, uint8_t *, uint32_t);
 // Firmware Constants
 #define METADATA_BASE 0xFC00 // base address of version, size, and status in Flash
 #define FW_BASE 0x10000      // base address of firmware in Flash
+#define STAGING_BASE 0x30000
 
 // FLASH Constants
 #define FLASH_PAGESIZE 1024
 #define FLASH_WRITESIZE 4
+
 
 // Device metadata addresses
 uint16_t *fw_version_address = (uint16_t *)METADATA_BASE;
@@ -85,8 +87,9 @@ void invalidate_metadata(void) {
 void load_firmware(void) {
     int read = 0;
     uint32_t rcv = 0;
-    uint32_t page_addr = FW_BASE;
+    uint32_t page_addr = STAGING_BASE; // write into the staging region, NOT FW_BASE
     uint32_t data_index = 0;
+    uint32_t total_bytes = 0;          // total decrypted bytes staged so far
 
     // Declared static to prevent Stack Overflow on the TM4C's limited stack!
     static Aes gcm;
@@ -149,9 +152,10 @@ void load_firmware(void) {
         return;
     }
 
-    // Send metadata OK and invalidate current firmware status
+    // Send metadata OK.
+    // Current firmware status is NOT invalidated here anymore; the installed
+    // firmware at FW_BASE stays untouched until the new image passes the tag check.
     uart_write(UART0, OK);
-    invalidate_metadata();
 
     // Pass 22-byte header AAD in first GCM decrypt update block of Frame 0
     uint8_t *aad = header;
@@ -185,6 +189,13 @@ void load_firmware(void) {
         }
         
         for (int offset = 0; offset < frame_length; offset += 16) {
+            // Bound the staging region so an oversized stream can't run past it
+            if (total_bytes + 16 > 30720) {
+                uart_write(UART0, ERROR);
+                SysCtlReset();
+                return;
+            }
+
             ret = wc_AesGcmDecryptUpdate(&gcm, dec_block, &frame_buf[offset], 16, aad, aad_sz);
             if (ret != 0) {
                 uart_write(UART0, ERROR);
@@ -199,9 +210,11 @@ void load_firmware(void) {
             for (int b = 0; b < 16; b++) {
                 page_buffer[data_index] = dec_block[b];
                 data_index++;
+                total_bytes++;
             }
 
             if (data_index == FLASH_PAGESIZE) {
+                // Write to the STAGING region, not the real firmware region
                 if (program_flash((uint8_t *)page_addr, page_buffer, FLASH_PAGESIZE)) {
                     uart_write(UART0, ERROR);
                     SysCtlReset();
@@ -216,7 +229,7 @@ void load_firmware(void) {
         uart_write(UART0, OK);
     }
 
-    // Flash any remaining bytes in page buffer
+    // Flash any remaining bytes in page buffer (still to the staging region)
     if (data_index > 0) {
         if (program_flash((uint8_t *)page_addr, page_buffer, data_index)) {
             uart_write(UART0, ERROR);
@@ -231,12 +244,32 @@ void load_firmware(void) {
         received_tag[i] = uart_read(UART0, BLOCKING, &read);
     }
 
-    // Verify tag and finalize GCM decryption
+    // Verify tag and finalize GCM decryption.
+    // This happens BEFORE the firmware region is touched, so a failed or forged
+    // image cannot corrupt or invalidate the firmware already installed at FW_BASE.
     ret = wc_AesGcmDecryptFinal(&gcm, received_tag, 16);
     if (ret != 0) {
         uart_write(UART0, ERROR);
         SysCtlReset();
         return;
+    }
+
+    // Tag verified: only now do we commit. Invalidate the old firmware status
+    // first so a power loss during the copy cannot leave a bootable corrupt image.
+    invalidate_metadata();
+
+    // Copy the verified firmware from the staging region down to FW_BASE
+    for (uint32_t off = 0; off < total_bytes; off += FLASH_PAGESIZE) {
+        uint32_t chunk = total_bytes - off;
+        if (chunk > FLASH_PAGESIZE) {
+            chunk = FLASH_PAGESIZE;
+        }
+        if (program_flash((uint8_t *)(FW_BASE + off),
+                          (uint8_t *)(STAGING_BASE + off), chunk)) {
+            uart_write(UART0, ERROR);
+            SysCtlReset();
+            return;
+        }
     }
 
     // Done successfully, commit version, size, and set valid status (0x5A5A5A5A) to Flash

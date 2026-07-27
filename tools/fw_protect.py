@@ -20,7 +20,7 @@ def load_aes_key():
             line = line.strip() #whats w the strip
             if line.startswith("AES_KEY="): #how dyk it starts with this
                 return bytes.fromhex(line.split("=", 1)[1])
-    raise ValueError(f"AES_KEY not found in {"secret_build_output.txt"}")#what is this
+    raise ValueError(f"AES_KEY not found in {'secret_build_output.txt'}")#what is this
 
 
 def protect_firmware(infile, outfile, version, message):

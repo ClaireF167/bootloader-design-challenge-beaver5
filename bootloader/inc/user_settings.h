@@ -23,6 +23,8 @@
 
 #ifndef WOLFSSL_USER_SETTINGS_H
 #define WOLFSSL_USER_SETTINGS_H
+#define WOLFSSL_AES_COUNTER
+
 
 #ifdef __cplusplus
 extern "C" {
