@@ -190,5 +190,18 @@ list main
 break bootloader.c:50
 ```
 
+```text
+       (\.---./)    (PS)
+        /.-.-.\
+       /| 0_0 |\
+      |_`-(v)-'_|
+      \`-._._.-'/      .-.
+-~-(((.`-\_|_/-'.)))-~' <_
+       `.     .'
+         `._.'
+
+-----~--~---~~~----~-`.-;~
+```
+
 Copyright 2024 The MITRE Corporation. ALL RIGHTS RESERVED <br>
 Approved for public release. Distribution unlimited 23-02181-25.
