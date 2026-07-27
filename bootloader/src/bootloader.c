@@ -121,7 +121,7 @@ void load_firmware(void) {
     }
 
     // Validate metadata header magic and sizes
-    if (magic != 0x42354657 || fw_size > 30720 || enc_size > 32768) {
+    if (magic != 0x42354657 || fw_size > 30720 || enc_size > 32768 || fw_size > enc_size) {
         uart_write(UART0, ERROR);
         SysCtlReset();
         return;
