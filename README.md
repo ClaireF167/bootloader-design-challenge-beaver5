@@ -205,7 +205,7 @@ Thank you.
      |         (   |     |
     .'         )   |    :|
 .odCG8o_.---.__8E  |    .|
-`Y8MMP""       ""  `-...-'   cgmm
+`Y8MMP""       ""  `-...-'   
 ```
 
 Copyright 2024 The MITRE Corporation. ALL RIGHTS RESERVED <br>
