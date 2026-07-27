@@ -2,9 +2,6 @@
 // Approved for public release. Distribution unlimited 23-02181-25.
 
 // Force GCM Stream macros to be active
-#define HAVE_AESGCM
-#define WOLFSSL_AESGCM_STREAM
-#define GCM_SMALL
 
 #include "bootloader.h"
 #include <string.h>
@@ -160,6 +157,8 @@ void load_firmware(void) {
     uint8_t *aad = header;
     uint32_t aad_sz = 22;
 
+    static uint8_t frame_buf[FLASH_PAGESIZE] __attribute__((aligned(4)));
+
     while (1) {
         // Read 2-byte frame length,big-endian
         rcv = uart_read(UART0, BLOCKING, &read);
@@ -180,32 +179,28 @@ void load_firmware(void) {
             return;
         }
 
-        // Read and decrypt the frame block-by-block (16 bytes each)
+        // Read the ENTIRE frame first, with no processing in between, so bytes are never dropped while we're busy decrypting
+        for (int i = 0; i < frame_length; i++) {
+            frame_buf[i] = uart_read(UART0, BLOCKING, &read);
+        }
+        
         for (int offset = 0; offset < frame_length; offset += 16) {
-            // Read 16-byte block from UART
-            for (int b = 0; b < 16; b++) {
-                enc_block[b] = uart_read(UART0, BLOCKING, &read);
-            }
-
-            // Decrypt GCM block (passing AAD on the first block of Frame 0 only)
-            ret = wc_AesGcmDecryptUpdate(&gcm, dec_block, enc_block, 16, aad, aad_sz);
+            ret = wc_AesGcmDecryptUpdate(&gcm, dec_block, &frame_buf[offset], 16, aad, aad_sz);
             if (ret != 0) {
                 uart_write(UART0, ERROR);
                 SysCtlReset();
                 return;
             }
 
-            // Clear AAD pointer so it is only passed once at the start of decryption
+            // Clear AAD so it is only passed once, on the very first block
             aad = NULL;
             aad_sz = 0;
 
-            // Save decrypted plaintext to the page buffer
             for (int b = 0; b < 16; b++) {
                 page_buffer[data_index] = dec_block[b];
                 data_index++;
             }
 
-            // If page buffer is full, write it to Flash page
             if (data_index == FLASH_PAGESIZE) {
                 if (program_flash((uint8_t *)page_addr, page_buffer, FLASH_PAGESIZE)) {
                     uart_write(UART0, ERROR);
@@ -313,7 +308,6 @@ void boot_firmware(void) {
     uint32_t status = *fw_status_address;
     if (!fw_present || status != 0x5A5A5A5A) {
         uart_write_str(UART0, "No valid/authenticated firmware loaded. Please update first.\n");
-        while (1) { } // Keep device locked
         return;
     }
 

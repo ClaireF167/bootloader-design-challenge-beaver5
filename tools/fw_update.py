@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+
 # Copyright 2024 The MITRE Corporation. ALL RIGHTS RESERVED
 # Approved for public release. Distribution unlimited 23-02181-25.
 
@@ -15,6 +16,7 @@ A frame consists of two sections:
 --------------------
 
 In our case, the data is from one line of the Intel Hex formated .hex file
+
 We write a frame to the bootloader, then wait for it to respond with an
 OK message so we can write the next frame. The OK message in this case is
 just a zero
@@ -24,90 +26,121 @@ import argparse
 import struct
 import time
 import serial
+
 from util import *
 
+
 RESP_OK = b"\x00"
-FRAME_SIZE = 256
+FRAME_SIZE = 1024
 HEADER_SIZE = 22
 TAG_SIZE = 16
+UPDATE_ACK = b"U_READY\n"
 
-def send_metadata(ser, metadata, debug=False):
-    assert(len(metadata) == HEADER_SIZE)
-    magic, version, fw_size, enc_size = struct.unpack('>IHHH', metadata[:10])
-    print(f"Version: {version}\nSize: {fw_size} bytes\n")
+def wait_for_handshake(ser):
+    """Consume the bootloader's full multi-byte handshake response."""
+    buf = b""
+    while not buf.endswith(UPDATE_ACK):
+        byte = ser.read(1)
+        if not byte:
+            raise RuntimeError("Timeout waiting for bootloader handshake")
+        buf += byte
+    return buf
 
-    # Clear serial input buffer of any stale welcome message remnants
+def send_header(ser, header, debug=False):
+    assert(len(header) == HEADER_SIZE)
+    magic, version, fw_size, enc_size = struct.unpack(">IHHH", header[:10])
+    print(f"Version: {version}\nFirmware size: {fw_size} bytes\nCiphertext size: {enc_size} bytes\n")
+
+#clear leftover boot banner text before starting
     ser.reset_input_buffer()
-
     # Handshake for update
     ser.write(b"U")
-    print("Waiting for bootloader to enter update mode...")
-    
-    # Deterministic line-by-line read until we see the unique 'U_READY' token
-    while True:
-        line = ser.readline()
-        if b"U_READY" in line:
-            break
-        print("got a byte")
 
-    # Send size and version to bootloader.
+    print("Waiting for bootloader to enter update mode...")
+    wait_for_handshake(ser)
+
+    # Send header.
     if debug:
-        print(metadata)
-    ser.write(metadata)
+        print_hex(header)
+
+    ser.write(header)
+
     # Wait for an OK from the bootloader.
     resp = ser.read(1)
     if resp != RESP_OK:
-        raise RuntimeError("ERROR: Bootloader responded with {}".format(repr(resp)))
+        raise RuntimeError("ERROR: Bootloader rejected header, responded with {}".format(repr(resp)))
+
 
 def send_frame(ser, frame, debug=False):
     ser.write(frame)  # Write the frame...
+
     if debug:
         print_hex(frame)
+
     resp = ser.read(1)  # Wait for an OK from the bootloader
+
     if resp != RESP_OK:
         raise RuntimeError("ERROR: Bootloader responded with {}".format(repr(resp)))
+
     if debug:
         print("Resp: {}".format(ord(resp)))
 
+def send_tag(ser, tag, debug=False):
+    assert len(tag) == TAG_SIZE
+    if debug:
+        print_hex(tag)
+    ser.write(tag)
+    resp = ser.read(1)
+    if resp != RESP_OK:
+        raise RuntimeError("ERROR: Bootloader rejected tag (auth failed), responded with {}".format(repr(resp)))
+
+
 def update(ser, infile, debug):
-    # Open serial port. Set baudrate to 115200. Set timeout to 2 seconds.
     with open(infile, "rb") as fp:
         firmware_blob = fp.read()
-    metadata = firmware_blob[:HEADER_SIZE]
-    firmware = firmware_blob[HEADER_SIZE:-TAG_SIZE]
+
+    header = firmware_blob[:HEADER_SIZE]
     tag = firmware_blob[-TAG_SIZE:]
-    if len(firmware) % 16 != 0:
-        raise RuntimeError("ERROR: Ciphertext is {} bytes, not a multiple of 16.".format(len(firmware)))
-    send_metadata(ser, metadata, debug=debug)
-    for idx, frame_start in enumerate(range(0, len(firmware), FRAME_SIZE)):
-        data = firmware[frame_start : frame_start + FRAME_SIZE]
-        # Construct frame.
+    ciphertext = firmware_blob[HEADER_SIZE:-TAG_SIZE]
+
+    if len(ciphertext) % 16 != 0:
+        raise ValueError("Ciphertext length is not a multiple of 16 bytes")
+
+    send_header(ser, header, debug=debug)
+
+    for idx, frame_start in enumerate(range(0, len(ciphertext), FRAME_SIZE)):
+        data = ciphertext[frame_start : frame_start + FRAME_SIZE]
+
+        # Construct frame; 
         frame = struct.pack('>H', len(data)) + data
+
         send_frame(ser, frame, debug=debug)
         print(f"Wrote frame {idx} ({len(frame)} bytes)")
+
     print("Done writing firmware.")
+
     # Send a zero length payload to tell the bootlader to finish writing it's page.
     ser.write(b'\x00\x00')
     resp = ser.read(1)  # Wait for an OK from the bootloader
     if resp != RESP_OK:
         raise RuntimeError("ERROR: Bootloader responded to zero length frame with {}".format(repr(resp)))
     print(f"Wrote zero length frame (2 bytes)")
-    # Send the authentication tag so the bootloader can verify the image.
-    if debug:
-        print_hex(tag)
-    ser.write(tag)
-    resp = ser.read(1)  # Wait for an OK from the bootloader
-    if resp != RESP_OK:
-        raise RuntimeError("ERROR: Tag verification failed, bootloader responded with {}".format(repr(resp)))
-    print("Tag verified. Update accepted.")
-    return
+
+    #sned GCM auth tag; bootloader commits only if success
+    send_tag(ser, tag, debug=debug)
+    print("Tag accepted. Update successful.")
+    return 
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Firmware Update Tool")
+
     parser.add_argument("--port", help="Provide a path to the Tiva device (default=/dev/ttyACM0)", default='/dev/ttyACM0', required=False)
-    parser.add_argument("--firmware", help="Path to firmware image to load.", required=True)
+    parser.add_argument("--firmware", help="Path to firmware image to load.", required=False)
     parser.add_argument("--debug", help="Enable debugging messages.", action="store_true")
     args = parser.parse_args()
-    ser = serial.Serial(args.port, 115200, timeout=2)
+
+    ser = serial.Serial(args.port, 115200, timeout = 2)
+
     update(ser=ser, infile=args.firmware, debug=args.debug)
     ser.close()
