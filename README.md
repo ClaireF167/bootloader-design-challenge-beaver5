@@ -1,8 +1,8 @@
- ____  _____    ___     _______ ____  ____  
-| __ )| ____|  / \ \   / / ____|  _ \| ___| 
-|  _ \|  _|   / _ \ \ / /|  _| | |_) |___ \ 
-| |_) | |___ / ___ \ V / | |___|  _ < ___) |
-|____/|_____/_/   \_\_/  |_____|_| \_\____/ 
+#  ____  _____    ___     _______ ____  ____  
+# | __ )| ____|  / \ \   / / ____|  _ \| ___| 
+# |  _ \|  _|   / _ \ \ / /|  _| | |_) |___ \ 
+# | |_) | |___ / ___ \ V / | |___|  _ < ___) |
+# |____/|_____/_/   \_\_/  |_____|_| \_\____/ 
 
 # Cryptographic Automotive Software Handler and Bootloader (CrASHBoot)
 
@@ -81,9 +81,9 @@ This script bundles the version and release message with the firmware binary.
 
 Overview: Takes unprotected firmware + secret_build_output.txt + version + release message. Then, encrypts firmware+message with AES-GCM using secret key. Then, creates a tag (MAC) to authenticate header and firmware. Then, outputs header + ciphertext + tag into fw_prot.bin
 
-# load_aes_key:
+#### load_aes_key:
 takes the private key from secret_build_output.txt
-# protect_firmware:
+#### protect_firmware:
 1. takes in secret_build_output.txt, version, message
 2. appends null terminated message to end of unprotected firmware →pads it to 16 byte (?)
 3. creates header w magic + version + firmware size + encrypted data size + iv
