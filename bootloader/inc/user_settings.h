@@ -23,6 +23,8 @@
 
 #ifndef WOLFSSL_USER_SETTINGS_H
 #define WOLFSSL_USER_SETTINGS_H
+#define WOLFSSL_AES_COUNTER
+
 
 #ifdef __cplusplus
 extern "C" {
@@ -270,7 +272,7 @@ extern "C" {
     #undef  WOLFSSL_AES_COUNTER
     //#define WOLFSSL_AES_COUNTER
     #undef  HAVE_AESCCM
-    //#define HAVE_AESCCM
+    #define HAVE_AESCCM
 #else
     #define NO_AES
 #endif
