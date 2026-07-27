@@ -1,3 +1,8 @@
+ ____  _____    ___     _______ ____  ____  
+| __ )| ____|  / \ \   / / ____|  _ \| ___| 
+|  _ \|  _|   / _ \ \ / /|  _| | |_) |___ \ 
+| |_) | |___ / ___ \ V / | |___|  _ < ___) |
+|____/|_____/_/   \_\_/  |_____|_| \_\____/ 
 
 # Cryptographic Automotive Software Handler and Bootloader (CrASHBoot)
 
@@ -38,6 +43,18 @@ The `bootloader` directory contains source code that is compiled and loaded onto
 
 The bootloader will also start the execution of the loaded vehicle firmware.
 
+### bootloader.c
+
+Overview: This code will make sure that updates sent to the car company are genuine and unmodified before installing it, keeps the firmware encrypted so competitors can’t steal it, and blocks attackers from installing old vulnerable versions. It uses AES-128-GCM which encrypts the firmware and produces an authentication tag which seals the whole message.
+
+# Each function’s functionality:
+- main: This function prints a welcome banner and then loops, reading one byte at a time. The character U triggers an update and B triggers a boot, this does not have security logic by itself.
+- load_firmware: This receives an encrypted firmware image over serial and decrypts it piece by piece, checks the authentication tag and installs the firmware only if everything verifies. Along the way it checks the version number to block rollback attacks and invalidates the old firmware. If any of these checks fail it errors out and resets the board.
+- invalidate_metadata: Runs at the start of each update. It marks the current firmware as invalid so the board won't boot it. This way, if an update fails partway through, the broken firmware can't run.
+- program_flash: Writes the decrypted firmware into flash memory one page at a time. It first erases the page it's about to write to, since flash has to be cleared before new data can go in. Then it writes the data in 4-byte chunks, because that's the size the flash hardware works with. If the data doesn't divide evenly into 4-byte chunks, the leftover 1 to 3 bytes are packed into one last chunk and padded with filler so nothing extra gets written past the real data.
+- boot_firmware: Runs when B is received. It checks that firmware is actually there and that it was marked valid, which only happens after the authentication tag passes. If both checks pass, it prints the firmware's release message and starts running the firmware. If not, it locks the board until a valid update is installed.
+
+
 ## Tools
 
 There are three python scripts in the `tools` directory which are used to:
@@ -50,13 +67,37 @@ There are three python scripts in the `tools` directory which are used to:
 
 This script calls `make` in the `bootloader` directory.
 
+Generates fresh AES key every build and builds the bootloader.
+- AES-128
+- Replaces old AES key; firmware encrypted using the old key will not authenticate against a newly build bootloader
+Writes 32 hex characters to secret_build_output.txt
+- Constructs bootloader/inc/secrets.h
+make_bootloader() runs make
+
+
 ### fw_protect.py
 
 This script bundles the version and release message with the firmware binary.
 
+Overview: Takes unprotected firmware + secret_build_output.txt + version + release message. Then, encrypts firmware+message with AES-GCM using secret key. Then, creates a tag (MAC) to authenticate header and firmware. Then, outputs header + ciphertext + tag into fw_prot.bin
+
+# load_aes_key:
+takes the private key from secret_build_output.txt
+# protect_firmware:
+1. takes in secret_build_output.txt, version, message
+2. appends null terminated message to end of unprotected firmware →pads it to 16 byte (?)
+3. creates header w magic + version + firmware size + encrypted data size + iv
+4. encrypts firmware →creates a tag + ciphertext 
+5. writes header + ciphertext + tag to fw_prot.bin
+
+
 ### fw_update.py
 
 This script opens a serial channel with the bootloader, then writes the firmware metadata and binary broken into data frames to the bootloader.
+
+Securely sends new firmware updates to the Tiva:
+
+Establishes a connection and starts a handshake protocol. The script reads the firmware file and splits the binary file into three sections: Header (first 22 bytes), Ciphertext, and Authentication Tag (last 16 bytes). The script makes sure that the encrypted firmware length is a multiple of 16 bytes for the block cipher. It reads the first 10 bytes of the header to see the ciphertext size, firmware version, and unencrypted size. It clears the leftover boot banner text. It completes the handshake and then splits the data into up to 1024 byte chunks (frame size). Each chunk starts with a 2 byte big endian length and then has the encrypted data chunk. It then sends every chunk one by one and verifies every frame was sent successfully. The device verifies the authentication tag and then flashes the firmware before closing the connection.
 
 # Building and Flashing the Bootloader
 
