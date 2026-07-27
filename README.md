@@ -49,7 +49,7 @@ The bootloader will also start the execution of the loaded vehicle firmware.
 
 Overview: This code will make sure that updates sent to the car company are genuine and unmodified before installing it, keeps the firmware encrypted so competitors can’t steal it, and blocks attackers from installing old vulnerable versions. It uses AES-128-GCM which encrypts the firmware and produces an authentication tag which seals the whole message.
 
-# Each function’s functionality:
+#### Each function’s functionality:
 - main: This function prints a welcome banner and then loops, reading one byte at a time. The character U triggers an update and B triggers a boot, this does not have security logic by itself.
 - load_firmware: This receives an encrypted firmware image over serial and decrypts it piece by piece, checks the authentication tag and installs the firmware only if everything verifies. Along the way it checks the version number to block rollback attacks and invalidates the old firmware. If any of these checks fail it errors out and resets the board.
 - invalidate_metadata: Runs at the start of each update. It marks the current firmware as invalid so the board won't boot it. This way, if an update fails partway through, the broken firmware can't run.
