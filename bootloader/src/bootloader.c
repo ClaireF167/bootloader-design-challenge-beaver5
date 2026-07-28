@@ -63,10 +63,6 @@ unsigned char page_buffer[FLASH_PAGESIZE] __attribute__((aligned(4)));
 int main(void) {
     initialize_uarts(UART0);
 
-    // Provide a 2-second "Reprogramming Window" on boot for lm4flash to connect.
-    // This allows you to flash the board normally on power-up or reset!
-    SysCtlDelay(SysCtlClockGet() / 3); // 1 Second Delay
-    SysCtlDelay(SysCtlClockGet() / 3); // 1 Second Delay
 
     // Disable JTAG/SWD Debug Port Access
     disable_jtag();
