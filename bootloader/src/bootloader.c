@@ -2,6 +2,12 @@
 // Approved for public release. Distribution unlimited 23-02181-25.
 
 // Force GCM Stream macros to be active
+#undef HAVE_AESGCM
+#define HAVE_AESGCM
+#undef WOLFSSL_AESGCM_STREAM
+#define WOLFSSL_AESGCM_STREAM
+#undef GCM_SMALL
+#define GCM_SMALL
 
 #include "bootloader.h"
 #include <string.h>
@@ -10,6 +16,7 @@
 #include "inc/hw_memmap.h"    // Peripheral Base Addresses
 #include "inc/hw_types.h"     // Boolean type
 #include "inc/tm4c123gh6pm.h" // Peripheral Bit Masks and Registers
+#include "inc/hw_gpio.h"      // GPIO Hardware Registers for JTAG Lockout
 
 // Driver API Imports
 #include "driverlib/flash.h"     // FLASH API
@@ -23,10 +30,16 @@
 #include <wolfssl/wolfcrypt/aes.h>
 #include "secrets.h"
 
+// Ensure GPIO_LOCK_KEY is defined for JTAG Port C unlock operations
+#ifndef GPIO_LOCK_KEY
+#define GPIO_LOCK_KEY 0x4C4F636B
+#endif
+
 // Forward Declarations
 void load_firmware(void);
 void boot_firmware(void);
 void invalidate_metadata(void);
+void disable_jtag(void);
 void uart_write_hex_bytes(uint8_t, uint8_t *, uint32_t);
 
 // Firmware Constants
@@ -50,6 +63,14 @@ unsigned char page_buffer[FLASH_PAGESIZE] __attribute__((aligned(4)));
 int main(void) {
     initialize_uarts(UART0);
 
+    // Provide a 2-second "Reprogramming Window" on boot for lm4flash to connect.
+    // This allows you to flash the board normally on power-up or reset!
+    SysCtlDelay(SysCtlClockGet() / 3); // 1 Second Delay
+    SysCtlDelay(SysCtlClockGet() / 3); // 1 Second Delay
+
+    // Disable JTAG/SWD Debug Port Access
+    disable_jtag();
+
     uart_write_str(UART0, "Welcome to the BWSI Vehicle Update Service!\n");
     uart_write_str(UART0, "Send \"U\" to update, and \"B\" to run the firmware.\n");
 
@@ -69,6 +90,24 @@ int main(void) {
             boot_firmware();
         }
     }
+}
+
+/*
+ * Disable JTAG/SWD hardware debugging over GPIO Port C (PC0-PC3).
+ * This dynamically disconnects the physical hardware debug interface,
+ * preventing attackers from dumping the Flash memory of your provisioned microcontroller.
+ */
+void disable_jtag(void) {
+    // 1. Enable Port C peripheral clock
+    SysCtlPeripheralEnable(SYSCTL_PERIPH_GPIOC);
+
+    // 2. Unlock the GPIO Commit Register for PC0-PC3 JTAG pins (locked by default)
+    HWREG(GPIO_PORTC_BASE + GPIO_O_LOCK) = GPIO_LOCK_KEY;
+    HWREG(GPIO_PORTC_BASE + GPIO_O_CR) |= (GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3);
+
+    // 3. Configure PC0-PC3 JTAG pins as standard GPIO Inputs with Weak Pull-ups
+    GPIODirModeSet(GPIO_PORTC_BASE, GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3, GPIO_DIR_MODE_IN);
+    GPIOPadConfigSet(GPIO_PORTC_BASE, GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3, GPIO_STRENGTH_2MA, GPIO_PIN_TYPE_STD_WPU);
 }
 
 //Invalidate the currently stored firmware status in Flash
@@ -94,7 +133,6 @@ void load_firmware(void) {
 
     // Buffers for block-by-block GCM decrypt (aligned to 4-byte word boundary)
     // Declared here to prevent stack unalignment faults during optimized wolfSSL operations
-    uint8_t enc_block[16] __attribute__((aligned(4)));
     uint8_t dec_block[16] __attribute__((aligned(4)));
 
     // Read 22-byte GCM header (aligned to 4-byte word boundary)
@@ -109,7 +147,11 @@ void load_firmware(void) {
     uint16_t version = ((uint16_t)header[4] << 8) | header[5];
     uint16_t fw_size = ((uint16_t)header[6] << 8) | header[7];
     uint16_t enc_size = ((uint16_t)header[8] << 8) | header[9];
-    uint8_t *iv = &header[10];
+
+    // Aligned IV buffer to prevent unaligned memory faults inside wolfSSL GCM
+    // Since &header[10] starts at an unaligned offset, copying it to aligned_iv is mandatory
+    uint8_t aligned_iv[12] __attribute__((aligned(4)));
+    memcpy(aligned_iv, &header[10], 12);
 
     // Read the rollback counter (old version)
     uint16_t old_version = *fw_version_address;
@@ -134,7 +176,7 @@ void load_firmware(void) {
         version = old_version;
     }
 
-    //Initialize AES-128-GCM Decryption(12-byte IV)
+    //Initialize AES-128-GCM Decryption (using aligned_iv)
     ret = wc_AesInit(&gcm, NULL, INVALID_DEVID);
     if (ret != 0) {
         uart_write(UART0, ERROR);
@@ -142,7 +184,7 @@ void load_firmware(void) {
         return;
     }
 
-    ret = wc_AesGcmDecryptInit(&gcm, aes_key, 16, iv, 12);
+    ret = wc_AesGcmDecryptInit(&gcm, aes_key, 16, aligned_iv, 12);
     if (ret != 0) {
         uart_write(UART0, ERROR);
         SysCtlReset();
@@ -183,8 +225,9 @@ void load_firmware(void) {
         for (int i = 0; i < frame_length; i++) {
             frame_buf[i] = uart_read(UART0, BLOCKING, &read);
         }
-        
+
         for (int offset = 0; offset < frame_length; offset += 16) {
+            // Decrypt GCM block (passing AAD on the first block of Frame 0 only)
             ret = wc_AesGcmDecryptUpdate(&gcm, dec_block, &frame_buf[offset], 16, aad, aad_sz);
             if (ret != 0) {
                 uart_write(UART0, ERROR);
@@ -192,7 +235,7 @@ void load_firmware(void) {
                 return;
             }
 
-            // Clear AAD so it is only passed once, on the very first block
+            // Clear AAD pointer so it is only passed once at the start of decryption
             aad = NULL;
             aad_sz = 0;
 
@@ -225,8 +268,8 @@ void load_firmware(void) {
         }
     }
 
-    // Read the 16-Byte AES-GCM Authentication Tag from UART
-    uint8_t received_tag[16];
+    // Read the 16-Byte AES-GCM Authentication Tag from UART (aligned to 4-byte boundary)
+    uint8_t received_tag[16] __attribute__((aligned(4)));
     for (int i = 0; i < 16; i++) {
         received_tag[i] = uart_read(UART0, BLOCKING, &read);
     }
