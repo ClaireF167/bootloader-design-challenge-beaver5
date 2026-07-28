@@ -27,7 +27,7 @@ import serial
 from util import *
 
 RESP_OK = b"\x00"
-FRAME_SIZE = 256
+FRAME_SIZE = 16
 HEADER_SIZE = 22
 TAG_SIZE = 16
 
