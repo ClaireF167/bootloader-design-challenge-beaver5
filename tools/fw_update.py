@@ -47,6 +47,7 @@ def wait_for_handshake(ser):
     return buf
 
 def send_header(ser, header, debug=False):
+    """sends the header"""
     assert(len(header) == HEADER_SIZE)
     magic, version, fw_size, enc_size = struct.unpack(">IHHH", header[:10])
     print(f"Version: {version}\nFirmware size: {fw_size} bytes\nCiphertext size: {enc_size} bytes\n")
@@ -72,6 +73,7 @@ def send_header(ser, header, debug=False):
 
 
 def send_frame(ser, frame, debug=False):
+    """sends a frame"""
     ser.write(frame)  # Write the frame...
 
     if debug:
@@ -86,6 +88,7 @@ def send_frame(ser, frame, debug=False):
         print("Resp: {}".format(ord(resp)))
 
 def send_tag(ser, tag, debug=False):
+    """sends tag for authentication purposes"""
     assert len(tag) == TAG_SIZE
     if debug:
         print_hex(tag)
@@ -96,6 +99,7 @@ def send_tag(ser, tag, debug=False):
 
 
 def update(ser, infile, debug):
+    """updates"""
     with open(infile, "rb") as fp:
         firmware_blob = fp.read()
 
