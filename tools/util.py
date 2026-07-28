@@ -4,5 +4,6 @@
 # Approved for public release. Distribution unlimited 23-02181-25.
 
 def print_hex(data):
+    # prints hex string (ik so mindblowing)
     hex_string = " ".join(format(byte, "02x") for byte in data)
     print(hex_string)
