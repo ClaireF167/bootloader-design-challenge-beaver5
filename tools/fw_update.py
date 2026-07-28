@@ -36,6 +36,7 @@ TAG_SIZE = 16
 UPDATE_ACK = b"U_READY\n"
 
 def check_resp(ser, stage):
+    # checks for success by reading a 1 byte response from the bootloader and if the bootloader rejects the data, thr update process is halted
     resp = ser.read(1)
     if resp == RESP_OK:
         return
@@ -46,7 +47,7 @@ def check_resp(ser, stage):
     raise RuntimeError(f"Desync at {stage}: got {resp!r} — board reset at an earlier stage")
 
 def wait_for_handshake(ser):
-    """Consume the bootloader's full multi-byte handshake response."""
+    """Consume the bootloader's full multi-byte handshake response. reads byte by byte until it recieves a string indicating its ready. makes sure the bootleader is ready to receive the header."""
     buf = b""
     while not buf.endswith(UPDATE_ACK):
         byte = ser.read(1)
@@ -56,6 +57,7 @@ def wait_for_handshake(ser):
     return buf
 
 def send_header(ser, header, debug=False):
+    #sends the 22 byte header 
     assert(len(header) == HEADER_SIZE)
     magic, version, fw_size, enc_size = struct.unpack(">IHHH", header[:10])
     print(f"Version: {version}\nFirmware size: {fw_size} bytes\nCiphertext size: {enc_size} bytes\n")
@@ -75,7 +77,7 @@ def send_header(ser, header, debug=False):
 
     ser.write(header)
 
-    # Wait for an OK from the bootloader.
+    # Wait for an OK from the bootloader. The bootloader will reject it, if its too old.
     check_resp(ser, "header")
 
 def send_frame(ser, frame, idx=None, debug=False):
@@ -89,6 +91,7 @@ def send_frame(ser, frame, idx=None, debug=False):
 
 
 def send_tag(ser, tag, debug=False):
+    # sends the 16 byte authentication tag
     assert len(tag) == TAG_SIZE
     if debug:
         print_hex(tag)
@@ -96,24 +99,33 @@ def send_tag(ser, tag, debug=False):
     check_resp(ser, "tag")                             
 
 def update(ser, infile, debug):
+    #updates
+    
+    #read the firmware
     with open(infile, "rb") as fp:
         firmware_blob = fp.read()
 
+    # split the binary into three sections: header, tag, and ciphertext
     header = firmware_blob[:HEADER_SIZE]
     tag = firmware_blob[-TAG_SIZE:]
     ciphertext = firmware_blob[HEADER_SIZE:-TAG_SIZE]
 
+    # makes sure that the encrypted payload is 16 byte aligned 
     if len(ciphertext) % 16 != 0:
         raise ValueError("Ciphertext length is not a multiple of 16 bytes")
 
+    # sends header (duh)
     send_header(ser, header, debug=debug)
 
+    # send the ciphertext in chunks of up to 1024 bytes (frame size):
     for idx, frame_start in enumerate(range(0, len(ciphertext), FRAME_SIZE)):
+        #extract chunk
         data = ciphertext[frame_start : frame_start + FRAME_SIZE]
 
         # Construct frame; 
         frame = struct.pack('>H', len(data)) + data
 
+        #sends frame and waits 
         send_frame(ser, frame, idx=idx, debug=debug)  
         print(f"Wrote frame {idx} ({len(frame)} bytes)")
 
