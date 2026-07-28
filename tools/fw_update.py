@@ -15,8 +15,6 @@ A frame consists of two sections:
 | Length | Data... |
 --------------------
 
-In our case, the data is from one line of the Intel Hex formated .hex file
-
 We write a frame to the bootloader, then wait for it to respond with an
 OK message so we can write the next frame. The OK message in this case is
 just a zero
@@ -31,10 +29,21 @@ from util import *
 
 
 RESP_OK = b"\x00"
+RESP_ERROR = b"\x01"
 FRAME_SIZE = 1024
 HEADER_SIZE = 22
 TAG_SIZE = 16
 UPDATE_ACK = b"U_READY\n"
+
+def check_resp(ser, stage):
+    resp = ser.read(1)
+    if resp == RESP_OK:
+        return
+    if resp == RESP_ERROR:
+        raise RuntimeError(f"Bootloader REJECTED at {stage} (sent ERROR)")
+    if resp == b"":
+        raise RuntimeError(f"Timeout at {stage} — bootloader may have hung")
+    raise RuntimeError(f"Desync at {stage}: got {resp!r} — board reset at an earlier stage")
 
 def wait_for_handshake(ser):
     """Consume the bootloader's full multi-byte handshake response."""
@@ -52,6 +61,7 @@ def send_header(ser, header, debug=False):
     print(f"Version: {version}\nFirmware size: {fw_size} bytes\nCiphertext size: {enc_size} bytes\n")
 
 #clear leftover boot banner text before starting
+    time.sleep(0.5)                                    
     ser.reset_input_buffer()
     # Handshake for update
     ser.write(b"U")
@@ -66,34 +76,24 @@ def send_header(ser, header, debug=False):
     ser.write(header)
 
     # Wait for an OK from the bootloader.
-    resp = ser.read(1)
-    if resp != RESP_OK:
-        raise RuntimeError("ERROR: Bootloader rejected header, responded with {}".format(repr(resp)))
+    check_resp(ser, "header")
 
-
-def send_frame(ser, frame, debug=False):
+def send_frame(ser, frame, idx=None, debug=False):
     ser.write(frame)  # Write the frame...
 
     if debug:
         print_hex(frame)
 
-    resp = ser.read(1)  # Wait for an OK from the bootloader
+    stage = f"frame {idx}" if idx is not None else "frame"
+    check_resp(ser, stage)
 
-    if resp != RESP_OK:
-        raise RuntimeError("ERROR: Bootloader responded with {}".format(repr(resp)))
-
-    if debug:
-        print("Resp: {}".format(ord(resp)))
 
 def send_tag(ser, tag, debug=False):
     assert len(tag) == TAG_SIZE
     if debug:
         print_hex(tag)
     ser.write(tag)
-    resp = ser.read(1)
-    if resp != RESP_OK:
-        raise RuntimeError("ERROR: Bootloader rejected tag (auth failed), responded with {}".format(repr(resp)))
-
+    check_resp(ser, "tag")                             
 
 def update(ser, infile, debug):
     with open(infile, "rb") as fp:
@@ -114,16 +114,14 @@ def update(ser, infile, debug):
         # Construct frame; 
         frame = struct.pack('>H', len(data)) + data
 
-        send_frame(ser, frame, debug=debug)
+        send_frame(ser, frame, idx=idx, debug=debug)  
         print(f"Wrote frame {idx} ({len(frame)} bytes)")
 
     print("Done writing firmware.")
 
     # Send a zero length payload to tell the bootlader to finish writing it's page.
     ser.write(b'\x00\x00')
-    resp = ser.read(1)  # Wait for an OK from the bootloader
-    if resp != RESP_OK:
-        raise RuntimeError("ERROR: Bootloader responded to zero length frame with {}".format(repr(resp)))
+    check_resp(ser, "EOF frame")                     
     print(f"Wrote zero length frame (2 bytes)")
 
     #sned GCM auth tag; bootloader commits only if success
@@ -136,7 +134,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Firmware Update Tool")
 
     parser.add_argument("--port", help="Provide a path to the Tiva device (default=/dev/ttyACM0)", default='/dev/ttyACM0', required=False)
-    parser.add_argument("--firmware", help="Path to firmware image to load.", required=False)
+    parser.add_argument("--firmware", help="Path to firmware image to load.", required=True)
     parser.add_argument("--debug", help="Enable debugging messages.", action="store_true")
     args = parser.parse_args()
 

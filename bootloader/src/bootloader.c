@@ -73,12 +73,9 @@ int main(void) {
     }
 }
 
-//Invalidate the currently stored firmware status in Flash
-//This programs the status word to 0x00000000 without erasing the page
-// ensuring that if an update fails midway, the corrupt firmware cannot be booted
+//erase metadata page so old firmware is marked invalid during commit window; half copied image can never boot.
 void invalidate_metadata(void) {
-    uint32_t invalid_status = 0x00000000;
-    FlashProgram(&invalid_status, METADATA_BASE + 4, 4);
+    FlashErase(METADATA_BASE);
 }
 
 /*
@@ -97,7 +94,6 @@ void load_firmware(void) {
 
     // Buffers for block-by-block GCM decrypt (aligned to 4-byte word boundary)
     // Declared here to prevent stack unalignment faults during optimized wolfSSL operations
-    uint8_t enc_block[16] __attribute__((aligned(4)));
     uint8_t dec_block[16] __attribute__((aligned(4)));
 
     // Read 22-byte GCM header (aligned to 4-byte word boundary)
@@ -264,8 +260,9 @@ void load_firmware(void) {
         if (chunk > FLASH_PAGESIZE) {
             chunk = FLASH_PAGESIZE;
         }
+        memcpy(page_buffer, (const void *)(STAGING_BASE + off), chunk);
         if (program_flash((uint8_t *)(FW_BASE + off),
-                          (uint8_t *)(STAGING_BASE + off), chunk)) {
+                          page_buffer, chunk)) {
             uart_write(UART0, ERROR);
             SysCtlReset();
             return;
