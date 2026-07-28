@@ -24,6 +24,8 @@ def load_aes_key():
 
 
 def protect_firmware(infile, outfile, version, message):
+    # reads firmware and then append the message and then pad the data and then encrypt it and then write it to an output file
+    
     aes_key = load_aes_key()
 
     # Load firmware binary from infile
