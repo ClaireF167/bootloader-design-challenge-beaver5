@@ -17,13 +17,15 @@ def load_aes_key():
     #gets AES key from build
     with open("secret_build_output.txt", "r") as fp:
         for line in fp:
-            line = line.strip() #whats w the strip
-            if line.startswith("AES_KEY="): #how dyk it starts with this
+            line = line.strip() 
+            if line.startswith("AES_KEY="): 
                 return bytes.fromhex(line.split("=", 1)[1])
-    raise ValueError(f"AES_KEY not found in {'secret_build_output.txt'}")#what is this
+    raise ValueError(f"AES_KEY not found in {'secret_build_output.txt'}")
 
 
 def protect_firmware(infile, outfile, version, message):
+    # reads firmware and then append the message and then pad the data and then encrypt it and then write it to an output file
+    
     aes_key = load_aes_key()
 
     # Load firmware binary from infile
@@ -33,13 +35,15 @@ def protect_firmware(infile, outfile, version, message):
     fw_size = len(firmware)
 
     # Append null-terminated message to end of firmware
-    plaintext = firmware + message.encode() + b"\00" #why
+    plaintext = firmware + message.encode() + b"\00" 
 
     # pad plaintext to a 16-byte thing 
     pad_len = (-len(plaintext)) % 16
     plaintext += b"\x00" * pad_len
     enc_size = len(plaintext)
 
+    #firmware size has to fit within the encrypted
+    assert fw_size <= enc_size, f"fw_size ({fw_size}) exceeds enc_size ({enc_size})"
      # Random IV for AES-GCM 
     iv = get_random_bytes(12)
 
