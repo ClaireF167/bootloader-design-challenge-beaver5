@@ -23,8 +23,6 @@
 
 #ifndef WOLFSSL_USER_SETTINGS_H
 #define WOLFSSL_USER_SETTINGS_H
-#define WOLFSSL_AES_COUNTER
-
 
 #ifdef __cplusplus
 extern "C" {
@@ -119,7 +117,7 @@ extern "C" {
 #undef NO_RSA
 #if 0
     #ifdef USE_FAST_MATH
-        /* Maximum math bits (Max RSA key bits  *2)*/
+        /* Maximum math bits (Max RSA key bits  *2)* /
         #undef  FP_MAX_BITS
         #define FP_MAX_BITS     4096
     #endif
@@ -209,7 +207,7 @@ extern "C" {
 
     /* Use alternate ECC size for ECC math */
     #ifdef USE_FAST_MATH
-        /* MAX ECC BITS = ROUND8(MAX ECC)  *2*/
+        /* MAX ECC BITS = ROUND8(MAX ECC)  *2* /
         #ifdef NO_RSA
             /* Custom fastmath size if not using RSA */
             #undef  FP_MAX_BITS
