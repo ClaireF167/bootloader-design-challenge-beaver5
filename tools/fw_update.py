@@ -29,8 +29,7 @@ from util import *
 
 
 RESP_OK = b"\x00"
-RESP_ERROR = b"\x01"
-FRAME_SIZE = 1024
+FRAME_SIZE = 16
 HEADER_SIZE = 22
 TAG_SIZE = 16
 UPDATE_ACK = b"U_READY\n"
