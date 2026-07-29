@@ -41,10 +41,12 @@ void boot_firmware(void);
 void invalidate_metadata(void);
 void disable_jtag(void);
 void uart_write_hex_bytes(uint8_t, uint8_t *, uint32_t);
+long program_flash(void *, unsigned char *, unsigned int);
 
 // Firmware Constants
 #define METADATA_BASE 0xFC00 // base address of version, size, and status in Flash
 #define FW_BASE 0x10000      // base address of firmware in Flash
+#define STAGING_BASE 0x30000 // base address of staging area in Flash
 
 // FLASH Constants
 #define FLASH_PAGESIZE 1024
@@ -63,8 +65,7 @@ unsigned char page_buffer[FLASH_PAGESIZE] __attribute__((aligned(4)));
 int main(void) {
     initialize_uarts(UART0);
 
-
-    // Disable JTAG/SWD Debug Port Access
+    // Disable JTAG/SWD Debug Port Access safely without causing a Hard Fault
     disable_jtag();
 
     uart_write_str(UART0, "Welcome to the BWSI Vehicle Update Service!\n");
@@ -97,17 +98,24 @@ void disable_jtag(void) {
     // 1. Enable Port C peripheral clock
     SysCtlPeripheralEnable(SYSCTL_PERIPH_GPIOC);
 
+    // Wait for Port C clock to stabilize before accessing its registers to prevent a CPU Hard Fault!
+    while(!SysCtlPeripheralReady(SYSCTL_PERIPH_GPIOC)) {
+        // Wait
+    }
+
     // 2. Unlock the GPIO Commit Register for PC0-PC3 JTAG pins (locked by default)
     HWREG(GPIO_PORTC_BASE + GPIO_O_LOCK) = GPIO_LOCK_KEY;
     HWREG(GPIO_PORTC_BASE + GPIO_O_CR) |= (GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3);
 
-    // 3. Configure PC0-PC3 JTAG pins as standard GPIO Inputs with Weak Pull-ups
-    GPIODirModeSet(GPIO_PORTC_BASE, GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3, GPIO_DIR_MODE_IN);
-    GPIOPadConfigSet(GPIO_PORTC_BASE, GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3, GPIO_STRENGTH_2MA, GPIO_PIN_TYPE_STD_WPU);
+    // 3. Surgical Lockout: Configure PC1 (TMS/SWDIO) and PC3 (TDO) as standard GPIO Inputs with Weak Pull-ups
+    // Leaving PC0 (TCK/SWCLK) and PC2 (TDI) untouched as default JTAG pins prevents the on-board
+    // ICDI co-processor from detecting a JTAG clock failure and freezing its USB CDC serial bridge!
+    GPIODirModeSet(GPIO_PORTC_BASE, GPIO_PIN_1 | GPIO_PIN_3, GPIO_DIR_MODE_IN);
+    GPIOPadConfigSet(GPIO_PORTC_BASE, GPIO_PIN_1 | GPIO_PIN_3, GPIO_STRENGTH_2MA, GPIO_PIN_TYPE_STD_WPU);
 }
 
-//Invalidate the currently stored firmware status in Flash
-//This programs the status word to 0x00000000 without erasing the page
+// Invalidate the currently stored firmware status in Flash
+// This programs the status word to 0x00000000 without erasing the page,
 // ensuring that if an update fails midway, the corrupt firmware cannot be booted
 void invalidate_metadata(void) {
     uint32_t invalid_status = 0x00000000;
@@ -120,7 +128,7 @@ void invalidate_metadata(void) {
 void load_firmware(void) {
     int read = 0;
     uint32_t rcv = 0;
-    uint32_t page_addr = FW_BASE;
+    uint32_t page_addr = STAGING_BASE; // Stage decrypted data first
     uint32_t data_index = 0;
 
     // Declared static to prevent Stack Overflow on the TM4C's limited stack!
@@ -137,7 +145,7 @@ void load_firmware(void) {
         header[i] = uart_read(UART0, BLOCKING, &read);
     }
 
-    //Parse header fields (magic, version, sizes, and IV)
+    // Parse header fields (magic, version, sizes, and IV)
     uint32_t magic = ((uint32_t)header[0] << 24) | ((uint32_t)header[1] << 16) | 
                      ((uint32_t)header[2] << 8) | header[3];
     uint16_t version = ((uint16_t)header[4] << 8) | header[5];
@@ -172,7 +180,7 @@ void load_firmware(void) {
         version = old_version;
     }
 
-    //Initialize AES-128-GCM Decryption (using aligned_iv)
+    // Initialize AES-128-GCM Decryption (using aligned_iv)
     ret = wc_AesInit(&gcm, NULL, INVALID_DEVID);
     if (ret != 0) {
         uart_write(UART0, ERROR);
@@ -187,53 +195,51 @@ void load_firmware(void) {
         return;
     }
 
-    // Send metadata OK and invalidate current firmware status
-    uart_write(UART0, OK);
-    invalidate_metadata();
+    // Pass 22-byte header AAD first to wolfSSL GCM stream
+    ret = wc_AesGcmDecryptUpdate(&gcm, NULL, NULL, 0, header, 22);
+    if (ret != 0) {
+        uart_write(UART0, ERROR);
+        SysCtlReset();
+        return;
+    }
 
-    // Pass 22-byte header AAD in first GCM decrypt update block of Frame 0
-    uint8_t *aad = header;
-    uint32_t aad_sz = 22;
+    // Send metadata OK
+    uart_write(UART0, OK);
 
     static uint8_t frame_buf[FLASH_PAGESIZE] __attribute__((aligned(4)));
 
     while (1) {
-        // Read 2-byte frame length,big-endian
+        // Read 2-byte frame length, big-endian
         rcv = uart_read(UART0, BLOCKING, &read);
         int frame_length = (int)rcv << 8;
         rcv = uart_read(UART0, BLOCKING, &read);
         frame_length += (int)rcv;
 
-        //End of Stream (EOF) frame received
+        // End of Stream (EOF) frame received
         if (frame_length == 0) {
             uart_write(UART0, OK);
             break;
         }
 
-        //Check frame length (must be multiple of 16 for GCM block alignments)
+        // Check frame length (must be multiple of 16 for GCM block alignments)
         if (frame_length % 16 != 0 || frame_length > FLASH_PAGESIZE) {
             uart_write(UART0, ERROR);
             SysCtlReset();
             return;
         }
 
-        // Read the ENTIRE frame first, with no processing in between, so bytes are never dropped while we're busy decrypting
+        // Read the ENTIRE frame first
         for (int i = 0; i < frame_length; i++) {
             frame_buf[i] = uart_read(UART0, BLOCKING, &read);
         }
 
         for (int offset = 0; offset < frame_length; offset += 16) {
-            // Decrypt GCM block (passing AAD on the first block of Frame 0 only)
-            ret = wc_AesGcmDecryptUpdate(&gcm, dec_block, &frame_buf[offset], 16, aad, aad_sz);
+            ret = wc_AesGcmDecryptUpdate(&gcm, dec_block, &frame_buf[offset], 16, NULL, 0);
             if (ret != 0) {
                 uart_write(UART0, ERROR);
                 SysCtlReset();
                 return;
             }
-
-            // Clear AAD pointer so it is only passed once at the start of decryption
-            aad = NULL;
-            aad_sz = 0;
 
             for (int b = 0; b < 16; b++) {
                 page_buffer[data_index] = dec_block[b];
@@ -251,7 +257,7 @@ void load_firmware(void) {
             }
         }
 
-        //Acknowledge the frame
+        // Acknowledge the frame
         uart_write(UART0, OK);
     }
 
@@ -276,6 +282,36 @@ void load_firmware(void) {
         uart_write(UART0, ERROR);
         SysCtlReset();
         return;
+    }
+
+    // --- VERIFICATION-BEFORE-COMMIT (VBC) STEP ---
+    // Decryption succeeded, and GCM tag is verified! We now copy the firmware from staging to active slot.
+    invalidate_metadata();
+
+    uint32_t copy_addr = FW_BASE;
+    uint32_t src_addr = STAGING_BASE;
+    uint32_t remaining = fw_size;
+    
+    while (remaining > 0) {
+        uint32_t chunk = (remaining > FLASH_PAGESIZE) ? FLASH_PAGESIZE : remaining;
+        
+        // Read page chunk from STAGING_BASE
+        memcpy(page_buffer, (void *)src_addr, chunk);
+        
+        // Program the page to FW_BASE
+        if (program_flash((uint8_t *)copy_addr, page_buffer, chunk)) {
+            uart_write(UART0, ERROR);
+            SysCtlReset();
+            return;
+        }
+        
+        copy_addr += FLASH_PAGESIZE;
+        src_addr += FLASH_PAGESIZE;
+        if (remaining > FLASH_PAGESIZE) {
+            remaining -= FLASH_PAGESIZE;
+        } else {
+            remaining = 0;
+        }
     }
 
     // Done successfully, commit version, size, and set valid status (0x5A5A5A5A) to Flash
