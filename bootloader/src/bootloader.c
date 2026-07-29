@@ -396,13 +396,15 @@ void boot_firmware(void) {
           "BX R0\n\t");
 }
 
+// Converts a block of binary data into text, and sends it over serial.
 void uart_write_hex_bytes(uint8_t uart, uint8_t *start, uint32_t len) {
     for (uint8_t *cursor = start; cursor < (start + len); cursor += 1) {
         uint8_t data = *((uint8_t *)cursor);
+        //split into two nibbles
         uint8_t right_nibble = data & 0xF;
         uint8_t left_nibble = (data >> 4) & 0xF;
         char byte_str[3];
-
+        
         if (right_nibble > 9) {
             right_nibble += 0x37;
         } else {
