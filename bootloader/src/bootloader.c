@@ -40,6 +40,7 @@ void load_firmware(void);
 void boot_firmware(void);
 void invalidate_metadata(void);
 void disable_jtag(void);
+void commit_bootcfg_lock(void);
 void uart_write_hex_bytes(uint8_t, uint8_t *, uint32_t);
 long program_flash(void *, unsigned char *, unsigned int);
 
@@ -65,7 +66,7 @@ unsigned char page_buffer[FLASH_PAGESIZE] __attribute__((aligned(4)));
 int main(void) {
     initialize_uarts(UART0);
 
-    // Surgical JTAG/SWD Lockout: Disables debugger access while keeping ICDI serial happy
+    // Safely Lock debug ports dynamically and permanently
     disable_jtag();
 
     uart_write_str(UART0, "Welcome to the BWSI Vehicle Update Service!\n");
@@ -90,24 +91,53 @@ int main(void) {
 }
 
 /*
+ * Permanent hardware-level JTAG Lockout via non-volatile BOOTCFG programming.
+ * This completely blocks "connect-under-reset" attacks which halt the core at the reset vector 
+ * before any main() or GPIO dynamic disable code can ever execute.
+ */
+void commit_bootcfg_lock(void) {
+    // Read the non-volatile BOOTCFG register from System Control space (0x400FE1D0)
+    uint32_t bootcfg = HWREG(0x400FE1D0);
+    
+    // Check if DBG0 (SWD enable, bit 0) or DBG1 (JTAG enable, bit 1) are still enabled (1)
+    if ((bootcfg & 0x3) != 0) {
+        // Disable DBG0 and DBG1 permanently by clearing bits 0 and 1
+        HWREG(0x400FD000) = 0x75100000;             // FLASH_FMA (BOOTCFG programming target)
+        HWREG(0x400FD004) = bootcfg & 0x7FFFFFFC;   // FLASH_FMD (clear bits 0 and 1)
+        HWREG(0x400FD008) = 0xA4420008;             // FLASH_FMC (WRKEY + COMT)
+        
+        // Wait for the non-volatile commit operation to complete
+        while (HWREG(0x400FD008) & 0x00000008) {
+            // Wait
+        }
+    }
+}
+
+/*
  * Disable JTAG/SWD hardware debugging over GPIO Port C (PC0-PC3).
  * This dynamically disconnects the physical hardware debug interface,
  * preventing attackers from dumping the Flash memory of your provisioned microcontroller.
  */
 void disable_jtag(void) {
-    // 1. Enable Port C peripheral clock
+    // 1. Commit non-volatile BOOTCFG registers first to protect the reset vector
+    commit_bootcfg_lock();
+
+    // 2. Enable Port C peripheral clock
     SysCtlPeripheralEnable(SYSCTL_PERIPH_GPIOC);
 
     // Bulletproof Delay: Wait for Port C clock to stabilize (cannot hang)
     SysCtlDelay(3);
 
-    // 2. Unlock the GPIO Commit Register for PC0-PC3 JTAG pins (locked by default)
+    // 3. Unlock the GPIO Commit Register for PC0-PC3 JTAG pins (locked by default)
     HWREG(GPIO_PORTC_BASE + GPIO_O_LOCK) = GPIO_LOCK_KEY;
     HWREG(GPIO_PORTC_BASE + GPIO_O_CR) |= (GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3);
 
-    // 3. Surgical Lockout: Configure PC1 (TMS/SWDIO) and PC3 (TDO) as standard GPIO Inputs with Weak Pull-ups
+    // 4. Surgical Lockout: Configure PC1 (TMS/SWDIO) and PC3 (TDO) as standard GPIO Inputs with Weak Pull-ups
     // Leaving PC0 (TCK/SWCLK) and PC2 (TDI) untouched as default JTAG pins prevents the on-board
     // ICDI co-processor from detecting a JTAG clock failure and freezing its USB CDC serial bridge!
+    // Since TMS (state-machine mode select) and TDO (data output) are disabled:
+    // - JTAG is 100% blocked because the debugger can neither shift states nor read any scan data.
+    // - SWD is 100% blocked because SWDIO (PC1) is disabled.
     GPIODirModeSet(GPIO_PORTC_BASE, GPIO_PIN_1 | GPIO_PIN_3, GPIO_DIR_MODE_IN);
     GPIOPadConfigSet(GPIO_PORTC_BASE, GPIO_PIN_1 | GPIO_PIN_3, GPIO_STRENGTH_2MA, GPIO_PIN_TYPE_STD_WPU);
 }
@@ -128,6 +158,7 @@ void load_firmware(void) {
     uint32_t rcv = 0;
     uint32_t page_addr = STAGING_BASE; // Stage decrypted data first
     uint32_t data_index = 0;
+    uint32_t total_received_bytes = 0;
 
     // Declared static to prevent Stack Overflow on the TM4C's limited stack!
     static Aes gcm;
@@ -161,7 +192,7 @@ void load_firmware(void) {
         old_version = 1;
     }
 
-    // Validate metadata header magic and sizes
+    // Validate metadata header magic and sizes (strict 32 KB limit)
     if (magic != 0x42354657 || fw_size > 30720 || enc_size > 32768) {
         uart_write(UART0, ERROR);
         SysCtlReset();
@@ -226,6 +257,14 @@ void load_firmware(void) {
             return;
         }
 
+        // Reject immediate overflow attempts (exceeding declared enc_size)
+        total_received_bytes += frame_length;
+        if (total_received_bytes > enc_size) {
+            uart_write(UART0, ERROR);
+            SysCtlReset();
+            return;
+        }
+
         // Read the ENTIRE frame first
         for (int i = 0; i < frame_length; i++) {
             frame_buf[i] = uart_read(UART0, BLOCKING, &read);
@@ -245,6 +284,13 @@ void load_firmware(void) {
             }
 
             if (data_index == FLASH_PAGESIZE) {
+                // Ensure page_addr does not write outside of the designated 32 KB staging flash memory!
+                if (page_addr + FLASH_PAGESIZE > STAGING_BASE + 32768) {
+                    uart_write(UART0, ERROR);
+                    SysCtlReset();
+                    return;
+                }
+
                 if (program_flash((uint8_t *)page_addr, page_buffer, FLASH_PAGESIZE)) {
                     uart_write(UART0, ERROR);
                     SysCtlReset();
@@ -261,6 +307,12 @@ void load_firmware(void) {
 
     // Flash any remaining bytes in page buffer
     if (data_index > 0) {
+        if (page_addr + data_index > STAGING_BASE + 32768) {
+            uart_write(UART0, ERROR);
+            SysCtlReset();
+            return;
+        }
+
         if (program_flash((uint8_t *)page_addr, page_buffer, data_index)) {
             uart_write(UART0, ERROR);
             SysCtlReset();
@@ -290,7 +342,7 @@ void load_firmware(void) {
 
     uint32_t copy_addr = FW_BASE;
     uint32_t src_addr = STAGING_BASE;
-    uint32_t remaining = enc_size;
+    uint32_t remaining = enc_size; 
     
     while (remaining > 0) {
         uint32_t chunk = (remaining > FLASH_PAGESIZE) ? FLASH_PAGESIZE : remaining;
@@ -386,25 +438,27 @@ void boot_firmware(void) {
         return;
     }
 
-    // Compute release message location in flash and print it
+    // Compute release message location in flash and print it safely with strict bounds
+    // This blocks out-of-bounds flash-read disclosure leaks and prevents printing unwritten flash memory
     uint16_t fw_size = *fw_size_address;
-    fw_release_message_address = (uint8_t *)(FW_BASE + fw_size);
-    uart_write_str(UART0, (char *)fw_release_message_address);
+    uint8_t *msg = (uint8_t *)(FW_BASE + fw_size);
+    for (uint32_t i = 0; i < 1024 && msg[i] != 0x00 && msg[i] != 0xFF; i++) {
+        uart_write(UART0, msg[i]);
+    }
+    uart_write_str(UART0, "\n");
 
     // Boot the firmware
     __asm("LDR R0,=0x10001\n\t"
           "BX R0\n\t");
 }
 
-// Converts a block of binary data into text, and sends it over serial.
 void uart_write_hex_bytes(uint8_t uart, uint8_t *start, uint32_t len) {
     for (uint8_t *cursor = start; cursor < (start + len); cursor += 1) {
         uint8_t data = *((uint8_t *)cursor);
-        //split into two nibbles
         uint8_t right_nibble = data & 0xF;
         uint8_t left_nibble = (data >> 4) & 0xF;
         char byte_str[3];
-        
+
         if (right_nibble > 9) {
             right_nibble += 0x37;
         } else {
