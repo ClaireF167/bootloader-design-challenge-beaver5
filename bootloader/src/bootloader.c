@@ -65,7 +65,7 @@ unsigned char page_buffer[FLASH_PAGESIZE] __attribute__((aligned(4)));
 int main(void) {
     initialize_uarts(UART0);
 
-    // Disable JTAG/SWD Debug Port Access safely without causing a Hard Fault
+    // Surgical JTAG/SWD Lockout: Disables debugger access while keeping ICDI serial happy
     disable_jtag();
 
     uart_write_str(UART0, "Welcome to the BWSI Vehicle Update Service!\n");
@@ -98,10 +98,8 @@ void disable_jtag(void) {
     // 1. Enable Port C peripheral clock
     SysCtlPeripheralEnable(SYSCTL_PERIPH_GPIOC);
 
-    // Wait for Port C clock to stabilize before accessing its registers to prevent a CPU Hard Fault!
-    while(!SysCtlPeripheralReady(SYSCTL_PERIPH_GPIOC)) {
-        // Wait
-    }
+    // Bulletproof Delay: Wait for Port C clock to stabilize (cannot hang)
+    SysCtlDelay(3);
 
     // 2. Unlock the GPIO Commit Register for PC0-PC3 JTAG pins (locked by default)
     HWREG(GPIO_PORTC_BASE + GPIO_O_LOCK) = GPIO_LOCK_KEY;
@@ -285,12 +283,14 @@ void load_firmware(void) {
     }
 
     // --- VERIFICATION-BEFORE-COMMIT (VBC) STEP ---
-    // Decryption succeeded, and GCM tag is verified! We now copy the firmware from staging to active slot.
+    // Decryption succeeded, and GCM tag is verified! We now copy the entire plaintext (ciphertext enc_size length)
+    // from staging to active slot. We MUST copy `enc_size` bytes (not just `fw_size`) because `enc_size` includes 
+    // the firmware payload AND the null-terminated release message!
     invalidate_metadata();
 
     uint32_t copy_addr = FW_BASE;
     uint32_t src_addr = STAGING_BASE;
-    uint32_t remaining = fw_size;
+    uint32_t remaining = enc_size;
     
     while (remaining > 0) {
         uint32_t chunk = (remaining > FLASH_PAGESIZE) ? FLASH_PAGESIZE : remaining;
